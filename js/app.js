@@ -15,6 +15,29 @@
   const UP_ARROW_SVG =
     '<svg class="btn-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg>';
 
+  const SEVERITY_DESCRIPTIONS = {
+    brilhante: 'Sacrifício real de peça que mantém ou amplia sua vantagem.',
+    otimo: 'Único lance forte da posição; as outras opções perdem bastante vantagem.',
+    melhor: 'Lance principal recomendado pelo Stockfish nesta posição.',
+    excelente: 'Quase tão forte quanto o melhor lance, com perda mínima.',
+    bom: 'Lance sólido, mas existe uma continuação um pouco mais precisa.',
+    livro: 'Lance teórico conhecido da abertura jogada.',
+    forcado: 'Único lance legal disponível na posição.',
+    imprecisao: 'Pequeno deslize que cede parte da vantagem ou iniciativa.',
+    chance_perdida: 'Desperdiçou uma vantagem decisiva ou mate disponível.',
+    erro: 'Jogada ruim que piora significativamente sua posição.',
+    capivara: 'Erro grave que entrega material decisivo, a partida ou xeque-mate.'
+  };
+
+  function getSeverityTooltip(severity, reviewObj) {
+    if (!severity || !severity.key) return '';
+    const desc = SEVERITY_DESCRIPTIONS[severity.key] || severity.label || '';
+    if (reviewObj && reviewObj.isMistake && reviewObj.winDrop > 0) {
+      return desc + ' Queda: -' + reviewObj.winDrop.toFixed(1) + '%.';
+    }
+    return desc;
+  }
+
   const state = {
     gameId: '',
     rawPgn: '',
@@ -607,6 +630,11 @@
       const badgeSpan = document.createElement('span');
       badgeSpan.className = 'move-badge-' + badge.key;
       badgeSpan.textContent = badge.symbol;
+      const moveTip = getSeverityTooltip(badge, state.reviewsByPly[pos.ply]);
+      if (moveTip) {
+        badgeSpan.dataset.tooltip = badge.label + ': ' + moveTip;
+        badgeSpan.setAttribute('aria-label', badge.label + ': ' + moveTip);
+      }
       btn.appendChild(badgeSpan);
     }
 
@@ -728,6 +756,12 @@
     sevBadge.className = 'severity-badge ' + r.severity.key;
     sevBadge.textContent =
       r.severity.symbol ? r.severity.label + ' (' + r.severity.symbol + ')' : r.severity.label;
+    const cardTip = getSeverityTooltip(r.severity, r);
+    if (cardTip) {
+      sevBadge.dataset.tooltip = cardTip;
+      sevBadge.setAttribute('aria-label', cardTip);
+      sevBadge.tabIndex = 0;
+    }
     top.appendChild(sevBadge);
 
     card.appendChild(top);
@@ -1002,6 +1036,11 @@
       const sev = document.createElement('span');
       sev.className = 'severity-badge ' + r.severity.key;
       sev.textContent = r.severity.symbol ? r.severity.label + ' ' + r.severity.symbol : r.severity.label;
+      const rowTip = getSeverityTooltip(r.severity, r);
+      if (rowTip) {
+        sev.dataset.tooltip = rowTip;
+        sev.setAttribute('aria-label', rowTip);
+      }
       right.appendChild(sev);
 
       const evalSpan = document.createElement('span');
@@ -2105,6 +2144,114 @@
     });
   }
 
+  function initTagTooltip() {
+    if (document.getElementById('tag-tooltip')) return;
+    const tip = document.createElement('div');
+    tip.id = 'tag-tooltip';
+    tip.className = 'tag-tooltip hidden';
+    tip.setAttribute('role', 'tooltip');
+    document.body.appendChild(tip);
+
+    let activeTarget = null;
+    let lastPointerType = 'mouse';
+
+    function hideTooltip() {
+      tip.classList.add('hidden');
+      activeTarget = null;
+    }
+
+    function showTooltip(el) {
+      if (!el || !el.dataset || !el.dataset.tooltip) {
+        hideTooltip();
+        return;
+      }
+      activeTarget = el;
+      tip.textContent = el.dataset.tooltip;
+      tip.classList.remove('hidden');
+
+      const rect = el.getBoundingClientRect();
+      const tipRect = tip.getBoundingClientRect();
+      const vw = global.innerWidth || document.documentElement.clientWidth || 360;
+
+      let top = rect.top - tipRect.height - 8;
+      if (top < 8) {
+        top = rect.bottom + 8;
+      }
+      let left = rect.left + rect.width / 2 - tipRect.width / 2;
+      left = Math.max(8, Math.min(vw - tipRect.width - 8, left));
+
+      tip.style.top = Math.round(top) + 'px';
+      tip.style.left = Math.round(left) + 'px';
+    }
+
+    document.addEventListener(
+      'pointerdown',
+      function (ev) {
+        if (ev.pointerType) lastPointerType = ev.pointerType;
+      },
+      true
+    );
+
+    document.addEventListener('pointerover', function (ev) {
+      if (ev.pointerType === 'touch') return;
+      const target = ev.target && ev.target.closest ? ev.target.closest('[data-tooltip]') : null;
+      if (target) {
+        showTooltip(target);
+      }
+    });
+
+    document.addEventListener('pointerout', function (ev) {
+      if (ev.pointerType === 'touch' || !activeTarget) return;
+      const related =
+        ev.relatedTarget && ev.relatedTarget.closest
+          ? ev.relatedTarget.closest('[data-tooltip]')
+          : null;
+      if (related !== activeTarget) {
+        hideTooltip();
+      }
+    });
+
+    document.addEventListener('focusin', function (ev) {
+      const target = ev.target && ev.target.closest ? ev.target.closest('[data-tooltip]') : null;
+      if (target) showTooltip(target);
+    });
+
+    document.addEventListener('focusout', function (ev) {
+      if (activeTarget && (!ev.relatedTarget || ev.relatedTarget !== activeTarget)) {
+        hideTooltip();
+      }
+    });
+
+    document.addEventListener(
+      'click',
+      function (ev) {
+        const isTouchLike =
+          lastPointerType === 'touch' ||
+          (global.matchMedia && global.matchMedia('(hover: none)').matches);
+        const target = ev.target && ev.target.closest ? ev.target.closest('[data-tooltip]') : null;
+
+        if (isTouchLike && target) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (activeTarget === target && !tip.classList.contains('hidden')) {
+            hideTooltip();
+          } else {
+            showTooltip(target);
+          }
+          return;
+        }
+        hideTooltip();
+      },
+      true
+    );
+
+    global.addEventListener('scroll', hideTooltip, { capture: true, passive: true });
+    global.addEventListener('resize', hideTooltip);
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape') hideTooltip();
+    });
+  }
+
   function init() {
     if (global.location && global.location.protocol === 'file:') {
       const banner = document.getElementById('file-protocol-banner');
@@ -2112,6 +2259,7 @@
     }
 
     cacheDom();
+    initTagTooltip();
     bindEvents();
     refreshAiStatusBadge();
     resetChatForCurrentPly();
