@@ -132,12 +132,6 @@ code {
   letter-spacing: -0.015em;
 }
 
-.brand-sub {
-  margin: 0;
-  font-size: 0.82rem;
-  color: var(--muted);
-}
-
 .header-actions {
   display: flex;
   align-items: center;
@@ -351,12 +345,6 @@ code {
 .tab-btn.active {
   color: var(--text);
   border-bottom-color: var(--text);
-}
-
-.btn-sample-top {
-  margin-left: auto;
-  font-size: 0.85rem;
-  padding: 7px 12px;
 }
 
 .chesscom-form {
@@ -801,6 +789,12 @@ code {
   color: var(--text);
 }
 
+.review-opening-name {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin: -4px 0 8px;
+}
+
 .review-summary {
   display: flex;
   align-items: center;
@@ -912,6 +906,18 @@ code {
   stroke-width: 1.2;
 }
 
+.adv-brilliant-dot {
+  fill: #2dd4bf;
+  stroke: var(--surface-inset);
+  stroke-width: 1.2;
+}
+
+.adv-great-dot {
+  fill: #60a5fa;
+  stroke: var(--surface-inset);
+  stroke-width: 1.2;
+}
+
 .adv-cursor-line {
   stroke: var(--graph-cursor);
   stroke-width: 1;
@@ -990,7 +996,16 @@ code {
   background: var(--accent-soft);
 }
 
-.review-move-row.severity-capivara {
+.review-move-row.severity-brilhante {
+  border-left-color: #14b8a6;
+}
+
+.review-move-row.severity-otimo {
+  border-left-color: #3b82f6;
+}
+
+.review-move-row.severity-capivara,
+.review-move-row.severity-chance_perdida {
   border-left-color: var(--danger);
 }
 
@@ -1002,8 +1017,17 @@ code {
   border-left-color: var(--warning);
 }
 
-.review-move-row.severity-melhor {
+.review-move-row.severity-melhor,
+.review-move-row.severity-excelente {
   border-left-color: var(--accent);
+}
+
+.review-move-row.severity-livro {
+  border-left-color: #c29b61;
+}
+
+.review-move-row.severity-forcado {
+  border-left-color: #9ca39b;
 }
 
 .review-move-left {
@@ -1051,7 +1075,16 @@ code {
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
-.critical-item.severity-capivara {
+.critical-item.severity-brilhante {
+  border-left-color: #14b8a6;
+}
+
+.critical-item.severity-otimo {
+  border-left-color: #3b82f6;
+}
+
+.critical-item.severity-capivara,
+.critical-item.severity-chance_perdida {
   border-left-color: var(--danger);
 }
 
@@ -1063,12 +1096,21 @@ code {
   border-left-color: var(--warning);
 }
 
-.critical-item.severity-melhor {
+.critical-item.severity-melhor,
+.critical-item.severity-excelente {
   border-left-color: var(--accent);
 }
 
 .critical-item.severity-bom {
   border-left-color: #4ade80;
+}
+
+.critical-item.severity-livro {
+  border-left-color: #c29b61;
+}
+
+.critical-item.severity-forcado {
+  border-left-color: #9ca39b;
 }
 
 .critical-top {
@@ -1097,7 +1139,18 @@ code {
   border-radius: 999px;
 }
 
-.severity-badge.capivara {
+.severity-badge.brilhante {
+  background: rgba(20, 184, 166, 0.2);
+  color: #5eead4;
+}
+
+.severity-badge.otimo {
+  background: rgba(59, 130, 246, 0.2);
+  color: #93c5fd;
+}
+
+.severity-badge.capivara,
+.severity-badge.chance_perdida {
   background: rgba(239, 68, 68, 0.2);
   color: #fca5a5;
 }
@@ -1117,9 +1170,24 @@ code {
   color: var(--accent-text);
 }
 
+.severity-badge.excelente {
+  background: rgba(129, 182, 76, 0.14);
+  color: #cde8a8;
+}
+
 .severity-badge.bom {
   background: rgba(74, 222, 128, 0.16);
   color: #86efac;
+}
+
+.severity-badge.livro {
+  background: rgba(194, 155, 97, 0.2);
+  color: #e5c694;
+}
+
+.severity-badge.forcado {
+  background: rgba(156, 163, 155, 0.18);
+  color: #d1d5cf;
 }
 
 .critical-meta {
@@ -1404,7 +1472,18 @@ code {
   font-weight: 700;
 }
 
-.move-badge-capivara {
+.move-badge-brilhante {
+  color: #5eead4;
+  font-weight: 700;
+}
+
+.move-badge-otimo {
+  color: #93c5fd;
+  font-weight: 700;
+}
+
+.move-badge-capivara,
+.move-badge-chance_perdida {
   color: #f87171;
   font-weight: 700;
 }
@@ -1672,12 +1751,6 @@ code {
   font-size: 0.98rem;
 }
 
-.tutorial-panel h4 {
-  margin: 0 0 6px;
-  font-size: 0.92rem;
-  color: var(--accent);
-}
-
 .tutorial-steps {
   margin: 8px 0 12px;
   padding-left: 20px;
@@ -1685,14 +1758,6 @@ code {
   flex-direction: column;
   gap: 6px;
   font-size: 0.88rem;
-}
-
-.hosting-option {
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 12px;
-  margin-top: 10px;
 }
 
 /* Responsive */
@@ -1731,10 +1796,6 @@ code {
 
   .board-wrapper {
     max-width: 100%;
-  }
-
-  .btn-sample-top {
-    margin-left: 0;
   }
 }
 

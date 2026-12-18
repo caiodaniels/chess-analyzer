@@ -3,12 +3,13 @@
 
   const ChessApp = (global.ChessApp = global.ChessApp || {});
 
-  const FAST_DEPTH = 10;
-  const DEEP_DEPTH = 15;
+  const FAST_DEPTH = 12;
+  const DEEP_DEPTH = 16;
   const RECENT_GAMES_PAGE_SIZE = 5;
   const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
   const CHESSCOM_USER_STORAGE_KEY = 'xadrez_analise_chesscom_user';
   const SESSION_GAME_STORAGE_KEY = 'xadrez_analise_session_game';
+  const SESSION_GAME_VERSION = 2;
   const MAX_SESSION_STORAGE_CHARS = 250000;
 
   const UP_ARROW_SVG =
@@ -23,11 +24,14 @@
     orientation: 'white',
     evals: [],
     bestMoves: [],
+    secondEvals: [],
     allReviews: [],
     reviewsByPly: {},
     reviewColor: 'w',
     reviewFilter: 'all',
+    reviewListSig: '',
     badgeMap: {},
+    opening: null,
     explanations: {},
     loadingExplainPly: {},
     explainErrors: {},
@@ -87,6 +91,7 @@
     els.analysisProgressBar = document.getElementById('analysis-progress-bar');
     els.btnDeepAnalysis = document.getElementById('btn-deep-analysis');
     els.reviewPanelTitle = document.getElementById('review-panel-title');
+    els.reviewOpeningName = document.getElementById('review-opening-name');
     els.btnReviewWhite = document.getElementById('btn-review-white');
     els.btnReviewBlack = document.getElementById('btn-review-black');
     els.reviewSummary = document.getElementById('review-summary');
@@ -239,6 +244,8 @@
     }
     const startFen = chess.fen();
     const replay = new global.Chess(startFen);
+    const fenParts = startFen.split(' ');
+    let currentMoveNum = Math.max(1, parseInt(fenParts[5], 10) || 1);
 
     const positions = [
       {
@@ -249,15 +256,17 @@
         uci: null,
         from: null,
         to: null,
-        moveNumber: 0,
+        moveNumber: currentMoveNum - 1,
         color: null
       }
     ];
 
     verboseHistory.forEach(function (mv, idx) {
       const ply = idx + 1;
-      const moveNumber = Math.floor(idx / 2) + 1;
       const moverColor = replay.turn();
+      if (idx > 0 && moverColor === 'w') {
+        currentMoveNum += 1;
+      }
       const applied = replay.move(mv.san, { sloppy: true });
       if (!applied) return;
 
@@ -269,7 +278,7 @@
         uci: applied.from + applied.to + (applied.promotion || ''),
         from: applied.from,
         to: applied.to,
-        moveNumber: moveNumber,
+        moveNumber: currentMoveNum,
         color: moverColor
       });
     });
@@ -389,11 +398,7 @@
 
   function evalToNormalized(evalObj) {
     if (!evalObj) return 0;
-    if (evalObj.type === 'mate') {
-      return evalObj.value >= 0 ? 1 : -1;
-    }
-    const cp = Math.max(-2000, Math.min(2000, evalObj.value || 0));
-    return Math.tanh(cp / 400);
+    return (ChessApp.board.winProbabilityWhite(evalObj) - 50) / 50;
   }
 
   function renderAdvantageGraph() {
@@ -455,13 +460,18 @@
       : String(MID_Y);
 
     let criticalDots = '';
-    const sideCritical = getPlayerSideReviews(state.reviewColor).filter(function (r) {
-      return r.isCritical && state.evals[r.ply];
-    });
-    sideCritical.forEach(function (r) {
+    getPlayerSideReviews(state.reviewColor).forEach(function (r) {
+      if (!state.evals[r.ply]) return;
+      const key = r.severity && r.severity.key;
+      let dotClass = null;
+      if (key === 'brilhante') dotClass = 'adv-brilliant-dot';
+      else if (key === 'otimo') dotClass = 'adv-great-dot';
+      else if (r.isCritical) dotClass = 'adv-critical-dot';
+      if (!dotClass) return;
+
       const cx = (PAD_LEFT + (r.ply / maxPly) * innerW).toFixed(1);
       const cy = (MID_Y - evalToNormalized(state.evals[r.ply]) * AMP).toFixed(1);
-      criticalDots += '<circle class="adv-critical-dot" cx="' + cx + '" cy="' + cy + '" r="2.5"/>';
+      criticalDots += '<circle class="' + dotClass + '" cx="' + cx + '" cy="' + cy + '" r="2.5"/>';
     });
 
     const cursorMarkup =
@@ -653,29 +663,37 @@
   }
 
   function formatSummaryCounts(sideMoves) {
-    const counts = { melhor: 0, bom: 0, imprecisao: 0, erro: 0, capivara: 0 };
+    const specs = [
+      ['brilhante', 'Brilhante', 'Brilhantes'],
+      ['otimo', 'Ótimo', 'Ótimos'],
+      ['melhor', 'Melhor', 'Melhores'],
+      ['excelente', 'Excelente', 'Excelentes'],
+      ['bom', 'Bom', 'Bons'],
+      ['livro', 'Livro', 'Livro'],
+      ['forcado', 'Forçado', 'Forçados'],
+      ['imprecisao', 'Imprecisão', 'Imprecisões'],
+      ['chance_perdida', 'Chance Perdida', 'Chances Perdidas'],
+      ['erro', 'Erro', 'Erros'],
+      ['capivara', 'Capivara', 'Capivaras']
+    ];
+    const counts = {};
+    specs.forEach(function (s) {
+      counts[s[0]] = 0;
+    });
     sideMoves.forEach(function (r) {
-      if (counts[r.severity.key] !== undefined) {
+      if (r.severity && counts[r.severity.key] !== undefined) {
         counts[r.severity.key] += 1;
       }
     });
-    const parts = [];
-    if (counts.melhor > 0) {
-      parts.push(counts.melhor + (counts.melhor === 1 ? ' Melhor' : ' Melhores'));
-    }
-    if (counts.bom > 0) {
-      parts.push(counts.bom + (counts.bom === 1 ? ' Bom' : ' Bons'));
-    }
-    if (counts.imprecisao > 0) {
-      parts.push(counts.imprecisao + (counts.imprecisao === 1 ? ' Imprecisão' : ' Imprecisões'));
-    }
-    if (counts.erro > 0) {
-      parts.push(counts.erro + (counts.erro === 1 ? ' Erro' : ' Erros'));
-    }
-    if (counts.capivara > 0) {
-      parts.push(counts.capivara + (counts.capivara === 1 ? ' Capivara' : ' Capivaras'));
-    }
-    return parts.join(' • ');
+    return specs
+      .filter(function (s) {
+        return counts[s[0]] > 0;
+      })
+      .map(function (s) {
+        const n = counts[s[0]];
+        return n + ' ' + (n === 1 ? s[1] : s[2]);
+      })
+      .join(' • ');
   }
 
   function buildReviewVerdictCard(r) {
@@ -716,7 +734,16 @@
 
     const meta = document.createElement('div');
     meta.className = 'critical-meta';
-    if (r.isMistake || (r.bestSan && r.bestSan !== r.playedSan)) {
+    const sevKey = r.severity && r.severity.key;
+    const positiveHighlightLabels = {
+      brilhante: 'Sacrifício brilhante',
+      otimo: 'Ótimo lance (único na posição)',
+      livro: 'Lance teórico de abertura',
+      forcado: 'Único lance legal na posição',
+      melhor: 'Melhor lance da posição'
+    };
+
+    if (r.isMistake || (r.bestSan && r.bestSan !== r.playedSan && !positiveHighlightLabels[sevKey])) {
       meta.innerHTML =
         '<span class="' +
         (r.isMistake ? 'move-played-bad' : 'eval-swing') +
@@ -732,8 +759,11 @@
         escapeHtml(evalAfterStr) +
         '</span>';
     } else {
+      const positiveText = positiveHighlightLabels[sevKey] || 'Melhor lance da posição';
       meta.innerHTML =
-        '<span class="move-best-good">Melhor lance da posição</span>' +
+        '<span class="move-best-good">' +
+        escapeHtml(positiveText) +
+        '</span>' +
         '<span class="eval-swing">Avaliação: ' +
         escapeHtml(evalBeforeStr) +
         ' → ' +
@@ -800,11 +830,29 @@
     return card;
   }
 
+  function highlightActiveReviewRow() {
+    if (!els.reviewMovesList) return;
+    const rows = els.reviewMovesList.querySelectorAll('.review-move-row');
+    rows.forEach(function (rowBtn) {
+      rowBtn.classList.toggle('active', Number(rowBtn.dataset.ply) === state.currentPly);
+    });
+  }
+
   function renderReviewPanel() {
     const h = state.headers || {};
     const sideName = state.reviewColor === 'b' ? h.Black || 'Pretas' : h.White || 'Brancas';
     els.reviewPanelTitle.textContent =
       state.positions.length > 0 ? 'Revisão: ' + sideName : 'Revisão do Jogador';
+
+    if (els.reviewOpeningName) {
+      if (state.opening && state.positions.length > 1) {
+        els.reviewOpeningName.textContent = state.opening.eco + ' · ' + state.opening.name;
+        els.reviewOpeningName.classList.remove('hidden');
+      } else {
+        els.reviewOpeningName.textContent = '';
+        els.reviewOpeningName.classList.add('hidden');
+      }
+    }
 
     els.btnReviewWhite.classList.toggle('active', state.reviewColor === 'w');
     els.btnReviewBlack.classList.toggle('active', state.reviewColor === 'b');
@@ -812,22 +860,24 @@
     els.btnFilterErrors.classList.toggle('active', state.reviewFilter === 'errors');
 
     if (state.isAnalyzing && state.allReviews.length === 0) {
+      state.reviewListSig = '';
       els.reviewSummary.classList.add('hidden');
       els.reviewControls.classList.add('hidden');
       els.reviewMovesList.classList.add('hidden');
       renderAdvantageGraph();
       els.reviewCurrentCard.innerHTML =
-        '<div class="empty-state">Calculando lances com o Stockfish... a revisão jogada por jogada vai aparecer aqui em instantes.</div>';
+        '<div class="empty-state">Calculando lances com o Stockfish 19... a revisão jogada por jogada vai aparecer aqui em instantes.</div>';
       return;
     }
 
     if (state.allReviews.length === 0) {
+      state.reviewListSig = '';
       els.reviewSummary.classList.add('hidden');
       els.reviewControls.classList.add('hidden');
       els.reviewMovesList.classList.add('hidden');
       renderAdvantageGraph();
       els.reviewCurrentCard.innerHTML =
-        '<div class="empty-state">Carregue uma partida para ver a análise jogada por jogada, precisão estimada e marcação (!) nas jogadas críticas.</div>';
+        '<div class="empty-state">Carregue uma partida para ver a análise jogada por jogada, precisão estimada e classificação de cada lance.</div>';
       return;
     }
 
@@ -897,17 +947,33 @@
     }
 
     if (filteredMoves.length === 0) {
+      state.reviewListSig = '';
       els.reviewMovesList.classList.add('hidden');
       els.reviewMovesList.innerHTML = '';
       return;
     }
 
     els.reviewMovesList.classList.remove('hidden');
+    const nextSig = [
+      state.gameId,
+      state.reviewColor,
+      state.reviewFilter,
+      state.allReviews.length,
+      state.analysisDepth
+    ].join('|');
+
+    if (state.reviewListSig === nextSig) {
+      highlightActiveReviewRow();
+      return;
+    }
+
+    state.reviewListSig = nextSig;
     const frag = document.createDocumentFragment();
     filteredMoves.forEach(function (r) {
       const rowBtn = document.createElement('button');
       rowBtn.type = 'button';
       rowBtn.className = 'review-move-row severity-' + r.severity.key;
+      rowBtn.dataset.ply = String(r.ply);
       if (r.ply === state.currentPly) {
         rowBtn.classList.add('active');
       }
@@ -1304,11 +1370,14 @@
     renderReviewPanel();
     renderCurrentPosition();
 
+    let lastGraphDrawAt = 0;
+
     ChessApp.engine.analyzeGame(state.positions, depth, {
       onProgress: function (info) {
         const pct = Math.round((info.completed / info.total) * 100);
         state.evals = info.evals;
         state.bestMoves = info.bestMoves;
+        state.secondEvals = info.secondEvals || [];
         els.analysisProgressBar.style.width = pct + '%';
         els.analysisStatusText.textContent =
           (isDeep ? 'Análise profunda' : 'Análise rápida') +
@@ -1329,15 +1398,23 @@
             state.orientation
           );
         }
-        renderAdvantageGraph();
+
+        const now = Date.now();
+        if (now - lastGraphDrawAt >= 150 || info.completed === info.total) {
+          lastGraphDrawAt = now;
+          renderAdvantageGraph();
+        }
       },
       onComplete: function (result) {
         state.isAnalyzing = false;
         state.evals = result.evals;
         state.bestMoves = result.bestMoves;
+        state.secondEvals = result.secondEvals || [];
         state.allReviews = result.allReviews || [];
         state.reviewsByPly = result.reviewsByPly || {};
         state.badgeMap = result.badgeMap || {};
+        state.opening = result.opening || null;
+        state.reviewListSig = '';
 
         els.analysisProgressBar.style.width = '100%';
         if (result.depth >= DEEP_DEPTH) {
@@ -1351,7 +1428,6 @@
         }
 
         renderMovesList();
-        renderReviewPanel();
         renderCurrentPosition();
         saveSessionGame();
       },
@@ -1381,7 +1457,7 @@
       if (state.evals.some(function (ev) { return !ev; })) return;
 
       const payload = {
-        v: 1,
+        v: SESSION_GAME_VERSION,
         gameId: state.gameId,
         pgn: state.rawPgn,
         orientation: state.orientation,
@@ -1391,6 +1467,7 @@
         activeRecentGameId: state.activeRecentGameId,
         evals: state.evals,
         bestMoves: state.bestMoves,
+        secondEvals: state.secondEvals || [],
         explanations: state.explanations || {}
       };
       const serialized = JSON.stringify(payload);
@@ -1408,7 +1485,7 @@
       if (!raw) return false;
 
       const saved = JSON.parse(raw);
-      if (!saved || saved.v !== 1 || !saved.pgn) {
+      if (!saved || (saved.v !== SESSION_GAME_VERSION && saved.v !== 1) || !saved.pgn) {
         clearSessionGame();
         return false;
       }
@@ -1424,7 +1501,16 @@
         return false;
       }
 
-      const result = ChessApp.engine.buildGameReview(parsed.positions, saved.evals, saved.bestMoves);
+      const secondEvals = Array.isArray(saved.secondEvals)
+        ? saved.secondEvals
+        : new Array(parsed.positions.length).fill(null);
+
+      const result = ChessApp.engine.buildGameReview(
+        parsed.positions,
+        saved.evals,
+        saved.bestMoves,
+        secondEvals
+      );
 
       state.gameId = saved.gameId || 'session-' + Date.now();
       state.rawPgn = saved.pgn;
@@ -1433,15 +1519,18 @@
       state.orientation = saved.orientation === 'black' ? 'black' : 'white';
       state.reviewColor = saved.reviewColor === 'b' ? 'b' : 'w';
       state.reviewFilter = 'all';
+      state.reviewListSig = '';
       state.currentPly = Math.max(
         0,
         Math.min(parsed.positions.length - 1, Number.isInteger(saved.currentPly) ? saved.currentPly : parsed.positions.length - 1)
       );
       state.evals = saved.evals;
       state.bestMoves = saved.bestMoves;
+      state.secondEvals = secondEvals;
       state.allReviews = result.allReviews || [];
       state.reviewsByPly = result.reviewsByPly || {};
       state.badgeMap = result.badgeMap || {};
+      state.opening = result.opening || null;
       state.explanations = saved.explanations && typeof saved.explanations === 'object' ? saved.explanations : {};
       state.loadingExplainPly = {};
       state.explainErrors = {};
@@ -1487,12 +1576,15 @@
     state.orientation = opts.orientation === 'black' ? 'black' : 'white';
     state.reviewColor = state.orientation === 'black' ? 'b' : 'w';
     state.reviewFilter = 'all';
+    state.reviewListSig = '';
     state.currentPly = parsed.positions.length - 1;
     state.evals = new Array(parsed.positions.length).fill(null);
     state.bestMoves = new Array(parsed.positions.length).fill(null);
+    state.secondEvals = new Array(parsed.positions.length).fill(null);
     state.allReviews = [];
     state.reviewsByPly = {};
     state.badgeMap = {};
+    state.opening = null;
     state.explanations = {};
     state.loadingExplainPly = {};
     state.explainErrors = {};

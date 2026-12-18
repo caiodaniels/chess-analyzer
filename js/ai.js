@@ -116,7 +116,8 @@
     const evalBeforeStr = ChessApp.board.formatEvalScore(moment.evalBefore);
     const evalAfterStr = ChessApp.board.formatEvalScore(moment.evalAfter);
     const key = moment.severity && moment.severity.key;
-    const isMistake = key === 'capivara' || key === 'erro' || key === 'imprecisao';
+    const isMistake =
+      key === 'capivara' || key === 'erro' || key === 'chance_perdida' || key === 'imprecisao';
 
     const baseInfo =
       'Você é um analista de xadrez objetivo explicando em português do Brasil.\n' +
@@ -152,6 +153,47 @@
         '**Por que o melhor lance funciona:** explique em 1 a 2 frases diretas o motivo objetivo de ' +
         moment.bestSan +
         ' ser melhor.'
+      );
+    }
+
+    if (key === 'brilhante') {
+      return (
+        baseInfo +
+        'Responda EXATAMENTE com estes 2 tópicos curtos, diretos e objetivos, sem saudações, sem introdução e sem dicas genéricas:\n' +
+        '**Por que o sacrifício é brilhante:** explique em 1 a 2 frases diretas a compensação tática ou posicional de ' +
+        moment.playedSan +
+        '.\n\n' +
+        '**Consequência principal:** explique em 1 frase curta o que acontece se o adversário aceitar ou recusar.'
+      );
+    }
+
+    if (key === 'otimo') {
+      return (
+        baseInfo +
+        'Responda EXATAMENTE com este tópico curto, direto e objetivo, sem saudações, sem introdução e sem dicas genéricas:\n' +
+        '**Por que é o lance único:** explique em 1 a 2 frases diretas por que ' +
+        moment.playedSan +
+        ' se destaca claramente acima das demais alternativas.'
+      );
+    }
+
+    if (key === 'livro') {
+      return (
+        baseInfo +
+        'Responda EXATAMENTE com este tópico curto, direto e objetivo, sem saudações, sem introdução e sem dicas genéricas:\n' +
+        '**Ideia teórica de abertura:** explique em 1 a 2 frases diretas o propósito posicional do lance de livro ' +
+        moment.playedSan +
+        '.'
+      );
+    }
+
+    if (key === 'forcado') {
+      return (
+        baseInfo +
+        'Responda EXATAMENTE com este tópico curto, direto e objetivo, sem saudações, sem introdução e sem dicas genéricas:\n' +
+        '**Lance forçado:** explique em 1 a 2 frases diretas o motivo de ' +
+        moment.playedSan +
+        ' ser a única resposta legal e o que ele tenta segurar na posição.'
       );
     }
 

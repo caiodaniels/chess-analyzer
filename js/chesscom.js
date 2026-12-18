@@ -10,19 +10,20 @@
     daily: 'Diária'
   };
 
+  const DRAW_CODES = new Set([
+    'agreed',
+    'repetition',
+    'stalemate',
+    'insufficient',
+    '50move',
+    'timevsinsufficient'
+  ]);
+
   function classifyResult(resultCode) {
     if (resultCode === 'win') {
       return { label: 'Vitória', css: 'res-win' };
     }
-    const drawCodes = new Set([
-      'agreed',
-      'repetition',
-      'stalemate',
-      'insufficient',
-      '50move',
-      'timevsinsufficient'
-    ]);
-    if (drawCodes.has(resultCode)) {
+    if (DRAW_CODES.has(resultCode)) {
       return { label: 'Empate', css: 'res-draw' };
     }
     return { label: 'Derrota', css: 'res-loss' };

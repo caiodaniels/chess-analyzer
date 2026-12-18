@@ -106,55 +106,87 @@
     svgEl.innerHTML = defs + lines;
   }
 
+  function ensureBoardSquares(boardEl, orientation) {
+    const needsCoords = !boardEl._squares || boardEl._orientation !== orientation;
+    if (!boardEl._squares) {
+      const frag = document.createDocumentFragment();
+      const squares = [];
+      for (let idx = 0; idx < 64; idx += 1) {
+        const sqDiv = document.createElement('div');
+        sqDiv.className = 'square';
+        squares.push(sqDiv);
+        frag.appendChild(sqDiv);
+      }
+      boardEl.innerHTML = '';
+      boardEl.appendChild(frag);
+      boardEl._squares = squares;
+    }
+
+    if (needsCoords) {
+      const isBlackView = orientation === 'black';
+      for (let visualRow = 0; visualRow < 8; visualRow += 1) {
+        for (let visualCol = 0; visualCol < 8; visualCol += 1) {
+          const sqDiv = boardEl._squares[visualRow * 8 + visualCol];
+          const boardRow = isBlackView ? 7 - visualRow : visualRow;
+          const boardCol = isBlackView ? 7 - visualCol : visualCol;
+
+          const fileChar = FILES[boardCol];
+          const rankChar = String(8 - boardRow);
+          const isLight = (boardRow + boardCol) % 2 === 0;
+
+          sqDiv.className = 'square ' + (isLight ? 'light' : 'dark');
+          sqDiv.dataset.square = fileChar + rankChar;
+          sqDiv.dataset.piece = '';
+          sqDiv.innerHTML = '';
+
+          if (visualCol === 0) {
+            const rankSpan = document.createElement('span');
+            rankSpan.className = 'coord-rank';
+            rankSpan.textContent = rankChar;
+            sqDiv.appendChild(rankSpan);
+          }
+
+          if (visualRow === 7) {
+            const fileSpan = document.createElement('span');
+            fileSpan.className = 'coord-file';
+            fileSpan.textContent = fileChar;
+            sqDiv.appendChild(fileSpan);
+          }
+        }
+      }
+      boardEl._orientation = orientation;
+    }
+  }
+
   function renderBoard(boardEl, arrowsEl, fen, orientation, lastMove, arrows) {
     if (!boardEl) return;
+    ensureBoardSquares(boardEl, orientation);
+
     const grid = parseFenBoard(fen);
     const isBlackView = orientation === 'black';
-    const frag = document.createDocumentFragment();
 
     for (let visualRow = 0; visualRow < 8; visualRow += 1) {
       for (let visualCol = 0; visualCol < 8; visualCol += 1) {
+        const sqDiv = boardEl._squares[visualRow * 8 + visualCol];
         const boardRow = isBlackView ? 7 - visualRow : visualRow;
         const boardCol = isBlackView ? 7 - visualCol : visualCol;
+        const sqName = sqDiv.dataset.square;
 
-        const fileChar = FILES[boardCol];
-        const rankChar = String(8 - boardRow);
-        const sqName = fileChar + rankChar;
-        const isLight = (boardRow + boardCol) % 2 === 0;
+        const isLast = Boolean(lastMove && (lastMove.from === sqName || lastMove.to === sqName));
+        sqDiv.classList.toggle('last-move', isLast);
 
-        const sqDiv = document.createElement('div');
-        sqDiv.className = 'square ' + (isLight ? 'light' : 'dark');
-        sqDiv.dataset.square = sqName;
-
-        if (lastMove && (lastMove.from === sqName || lastMove.to === sqName)) {
-          sqDiv.classList.add('last-move');
+        const pieceChar = grid[boardRow][boardCol] || '';
+        if (sqDiv.dataset.piece !== pieceChar) {
+          const existingImg = sqDiv.querySelector('.piece-svg');
+          if (existingImg) existingImg.remove();
+          if (pieceChar) {
+            sqDiv.insertAdjacentHTML('beforeend', ChessApp.pieces.getPieceSvg(pieceChar));
+          }
+          sqDiv.dataset.piece = pieceChar;
         }
-
-        if (visualCol === 0) {
-          const rankSpan = document.createElement('span');
-          rankSpan.className = 'coord-rank';
-          rankSpan.textContent = rankChar;
-          sqDiv.appendChild(rankSpan);
-        }
-
-        if (visualRow === 7) {
-          const fileSpan = document.createElement('span');
-          fileSpan.className = 'coord-file';
-          fileSpan.textContent = fileChar;
-          sqDiv.appendChild(fileSpan);
-        }
-
-        const pieceChar = grid[boardRow][boardCol];
-        if (pieceChar) {
-          sqDiv.insertAdjacentHTML('beforeend', ChessApp.pieces.getPieceSvg(pieceChar));
-        }
-
-        frag.appendChild(sqDiv);
       }
     }
 
-    boardEl.innerHTML = '';
-    boardEl.appendChild(frag);
     renderArrows(arrowsEl, arrows, orientation);
   }
 

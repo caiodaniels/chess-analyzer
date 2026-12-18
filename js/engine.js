@@ -1,53 +1,64 @@
+/**
+ * engine.js
+ * Integra o motor Stockfish 19 NNUE (WebAssembly single-threaded),
+ * classificação avançada em estilo Chess.com (11 categorias + MultiPV 2)
+ * e análise contextual multi-variante para o chat da posição.
+ */
 (function (global) {
   'use strict';
 
   const ChessApp = (global.ChessApp = global.ChessApp || {});
 
-  let worker = null;
+  const WORKER_URL = './vendor/stockfish-19-lite-single.js';
+  const PIECE_VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+  const MISTAKE_KEYS = new Set(['imprecisao', 'erro', 'chance_perdida', 'capivara']);
+  const HIGHLIGHT_BADGE_KEYS = new Set([
+    'brilhante',
+    'otimo',
+    'imprecisao',
+    'erro',
+    'chance_perdida',
+    'capivara'
+  ]);
+
+  let analysisWorker = null;
+  let analysisInitPromise = null;
   let currentRunId = 0;
 
   let chatWorker = null;
   let chatInitPromise = null;
   let chatQueue = Promise.resolve();
 
-  function terminateWorker() {
-    if (worker) {
-      worker.terminate();
-      worker = null;
+  function terminateAnalysisWorker() {
+    analysisInitPromise = null;
+    if (analysisWorker) {
+      analysisWorker.terminate();
+      analysisWorker = null;
     }
-  }
-
-  function createFreshWorker() {
-    terminateWorker();
-    if (global.location && global.location.protocol === 'file:') {
-      throw new Error(
-        'Web Workers são bloqueados no modo file://. Abra o site usando abrir-site.bat.'
-      );
-    }
-    worker = new Worker('./vendor/stockfish.js');
-    return worker;
   }
 
   function initWorker(w) {
     return new Promise(function (resolve, reject) {
       let uciOk = false;
       const timer = setTimeout(function () {
-        reject(new Error('O motor Stockfish demorou muito para iniciar.'));
-      }, 15000);
+        w.removeEventListener('message', onMessage);
+        w.removeEventListener('error', onError);
+        reject(new Error('O motor Stockfish 19 demorou muito para iniciar.'));
+      }, 25000);
 
       function onMessage(e) {
         const line = typeof e.data === 'string' ? e.data : '';
         if (line === 'uciok') {
           uciOk = true;
-          w.postMessage('setoption name Contempt value 0');
-          w.postMessage('setoption name Analysis Contempt value Off');
           w.postMessage('setoption name UCI_AnalyseMode value true');
+          w.postMessage('setoption name Hash value 16');
           w.postMessage('isready');
         } else if (line === 'readyok' && uciOk) {
           clearTimeout(timer);
           w.removeEventListener('message', onMessage);
           w.removeEventListener('error', onError);
-          resolve();
+          w._currentMultiPv = 1;
+          resolve(w);
         }
       }
 
@@ -55,7 +66,9 @@
         clearTimeout(timer);
         w.removeEventListener('message', onMessage);
         w.removeEventListener('error', onError);
-        reject(new Error('Erro ao carregar o motor Stockfish: ' + (err.message || 'desconhecido')));
+        reject(
+          new Error('Erro ao carregar o Stockfish 19 WASM: ' + (err.message || 'desconhecido'))
+        );
       }
 
       w.addEventListener('message', onMessage);
@@ -64,21 +77,17 @@
     });
   }
 
-  function ensureChatWorker() {
-    if (chatWorker && chatInitPromise) {
-      return chatInitPromise;
-    }
+  function ensureWorker(kind) {
     if (global.location && global.location.protocol === 'file:') {
       return Promise.reject(
         new Error('Web Workers são bloqueados no modo file://. Abra o site usando abrir-site.bat.')
       );
     }
-    chatWorker = new Worker('./vendor/stockfish.js');
-    chatInitPromise = initWorker(chatWorker)
-      .then(function () {
-        return chatWorker;
-      })
-      .catch(function (err) {
+
+    if (kind === 'chat') {
+      if (chatWorker && chatInitPromise) return chatInitPromise;
+      chatWorker = new Worker(WORKER_URL);
+      chatInitPromise = initWorker(chatWorker).catch(function (err) {
         if (chatWorker) {
           chatWorker.terminate();
           chatWorker = null;
@@ -86,7 +95,16 @@
         chatInitPromise = null;
         throw err;
       });
-    return chatInitPromise;
+      return chatInitPromise;
+    }
+
+    if (analysisWorker && analysisInitPromise) return analysisInitPromise;
+    analysisWorker = new Worker(WORKER_URL);
+    analysisInitPromise = initWorker(analysisWorker).catch(function (err) {
+      terminateAnalysisWorker();
+      throw err;
+    });
+    return analysisInitPromise;
   }
 
   function waitForReady(w) {
@@ -94,7 +112,7 @@
       const timer = setTimeout(function () {
         w.removeEventListener('message', onMsg);
         reject(new Error('Stockfish não respondeu a tempo.'));
-      }, 10000);
+      }, 15000);
 
       function onMsg(e) {
         const line = typeof e.data === 'string' ? e.data : '';
@@ -135,94 +153,17 @@
       return {
         terminal: 'checkmate',
         evalObj: { type: 'mate', value: turn === 'w' ? -1 : 1, terminal: true },
-        bestMoveUci: null
+        lines: []
       };
     }
     if (checker.in_draw() || checker.in_stalemate() || checker.insufficient_material()) {
       return {
         terminal: 'draw',
         evalObj: { type: 'cp', value: 0 },
-        bestMoveUci: null
+        lines: []
       };
     }
     return null;
-  }
-
-  function evaluatePosition(w, fen, turn, depth, runId) {
-    return new Promise(function (resolve, reject) {
-      if (runId !== currentRunId) {
-        resolve(null);
-        return;
-      }
-
-      const terminal = checkTerminalPosition(fen, turn);
-      if (terminal) {
-        resolve({ evalObj: terminal.evalObj, bestMoveUci: null });
-        return;
-      }
-
-      let latestEval = { type: 'cp', value: 0 };
-      let finished = false;
-
-      const timeoutId = setTimeout(function () {
-        if (!finished) {
-          finished = true;
-          try {
-            w.postMessage('stop');
-          } catch (e) {}
-          cleanup();
-          resolve({ evalObj: latestEval, bestMoveUci: null });
-        }
-      }, 20000);
-
-      function cleanup() {
-        clearTimeout(timeoutId);
-        w.removeEventListener('message', onMsg);
-        w.removeEventListener('error', onErr);
-      }
-
-      function onMsg(e) {
-        if (runId !== currentRunId) {
-          if (!finished) {
-            finished = true;
-            cleanup();
-            resolve(null);
-          }
-          return;
-        }
-
-        const line = typeof e.data === 'string' ? e.data : '';
-        if (line.indexOf('info ') === 0 && line.indexOf(' score ') !== -1) {
-          const isBound =
-            line.indexOf(' lowerbound') !== -1 || line.indexOf(' upperbound') !== -1;
-          const parsed = parseScoreLine(line, turn);
-          if (parsed && !isBound) {
-            latestEval = parsed;
-          }
-        } else if (line.indexOf('bestmove ') === 0) {
-          if (!finished) {
-            finished = true;
-            cleanup();
-            const parts = line.split(/\s+/);
-            const bm = parts[1] && parts[1] !== '(none)' ? parts[1] : null;
-            resolve({ evalObj: latestEval, bestMoveUci: bm });
-          }
-        }
-      }
-
-      function onErr(err) {
-        if (!finished) {
-          finished = true;
-          cleanup();
-          reject(new Error('Erro no Stockfish: ' + (err.message || 'falha no worker')));
-        }
-      }
-
-      w.addEventListener('message', onMsg);
-      w.addEventListener('error', onErr);
-      w.postMessage('position fen ' + fen);
-      w.postMessage('go depth ' + depth);
-    });
   }
 
   function uciSequenceToSan(fen, uciList, maxMoves) {
@@ -263,45 +204,79 @@
     };
   }
 
-  async function runMultiPvInternal(fen, turn, depth, multiPvCount) {
+  function uciToMoveDetails(fen, uci) {
+    const res = uciSequenceToSan(fen, uci ? [uci] : [], 1);
+    return {
+      san: res.bestSan || uci || '-',
+      from: res.from,
+      to: res.to
+    };
+  }
+
+  async function evaluateMultiPvOnWorker(workerKind, fen, turn, depth, multiPvCount, isCancelledFn) {
     const terminal = checkTerminalPosition(fen, turn);
-    if (terminal) {
-      return {
-        evalObj: terminal.evalObj,
-        lines: [],
-        terminal: terminal.terminal
-      };
+    if (terminal) return terminal;
+
+    const w = await ensureWorker(workerKind);
+    if (isCancelledFn && isCancelledFn()) return null;
+
+    const pvCount = Math.max(1, Math.min(3, multiPvCount || 1));
+    const searchDepth = depth || 12;
+
+    if (w._currentMultiPv !== pvCount) {
+      w.postMessage('setoption name MultiPV value ' + pvCount);
+      await waitForReady(w);
+      w._currentMultiPv = pvCount;
     }
 
-    const w = await ensureChatWorker();
-    const pvCount = Math.max(1, Math.min(3, multiPvCount || 3));
-    const searchDepth = depth || 11;
-
-    w.postMessage('setoption name MultiPV value ' + pvCount);
-    await waitForReady(w);
+    if (isCancelledFn && isCancelledFn()) return null;
 
     return new Promise(function (resolve, reject) {
       const pvMap = {};
       let finished = false;
+      let cancelInterval = null;
+
+      function resetWorkerOnAbort() {
+        if (workerKind === 'analysis') {
+          terminateAnalysisWorker();
+        } else {
+          if (chatWorker) {
+            chatWorker.terminate();
+            chatWorker = null;
+          }
+          chatInitPromise = null;
+        }
+      }
 
       const timer = setTimeout(function () {
         if (!finished) {
           finished = true;
-          try {
-            w.postMessage('stop');
-          } catch (e) {}
           cleanup();
-          resolve(finalizeLines());
+          resetWorkerOnAbort();
+          const result = finalizeLines();
+          result.timedOut = true;
+          resolve(result);
         }
-      }, 20000);
+      }, 25000);
+
+      if (isCancelledFn) {
+        cancelInterval = setInterval(function () {
+          if (!finished && isCancelledFn()) {
+            finished = true;
+            cleanup();
+            resolve(null);
+          }
+        }, 60);
+      }
 
       function cleanup() {
         clearTimeout(timer);
+        if (cancelInterval) clearInterval(cancelInterval);
         w.removeEventListener('message', onMsg);
         w.removeEventListener('error', onErr);
       }
 
-      function finalizeLines() {
+      function finalizeLines(fallbackBestUci) {
         const ranks = Object.keys(pvMap)
           .map(Number)
           .sort(function (a, b) {
@@ -324,6 +299,21 @@
           })
           .filter(Boolean);
 
+        if (lines.length === 0 && fallbackBestUci) {
+          const fb = uciSequenceToSan(fen, [fallbackBestUci], 1);
+          if (fb.bestSan) {
+            lines.push({
+              rank: 1,
+              evalObj: { type: 'cp', value: 0 },
+              bestUci: fb.bestUci,
+              bestSan: fb.bestSan,
+              from: fb.from,
+              to: fb.to,
+              pvSan: fb.pvSan
+            });
+          }
+        }
+
         return {
           evalObj: lines[0] ? lines[0].evalObj : { type: 'cp', value: 0 },
           lines: lines,
@@ -332,6 +322,15 @@
       }
 
       function onMsg(e) {
+        if (isCancelledFn && isCancelledFn()) {
+          if (!finished) {
+            finished = true;
+            cleanup();
+            resolve(null);
+          }
+          return;
+        }
+
         const line = typeof e.data === 'string' ? e.data : '';
         if (line.indexOf('info ') === 0 && line.indexOf(' score ') !== -1) {
           const isBound =
@@ -343,24 +342,29 @@
           const pvIdx = pvIdxMatch ? parseInt(pvIdxMatch[1], 10) : 1;
           const depthMatch = line.match(/\bdepth\s+(\d+)/);
           const infoDepth = depthMatch ? parseInt(depthMatch[1], 10) : 0;
-          const pvMatch = line.match(/\bpv\s+([a-h][1-8][a-h][1-8][qrbn]?(?:\s+[a-h][1-8][a-h][1-8][qrbn]?)*)/);
+          const pvMatch = line.match(
+            /\bpv\s+([a-h][1-8][a-h][1-8][qrbn]?(?:\s+[a-h][1-8][a-h][1-8][qrbn]?)*)/
+          );
           const pvUcis = pvMatch ? pvMatch[1].trim().split(/\s+/) : [];
 
           const prev = pvMap[pvIdx];
-          if (!prev || !isBound || infoDepth > prev.depth) {
-            if (!isBound || !prev) {
-              pvMap[pvIdx] = {
-                depth: infoDepth,
-                evalObj: parsedEval,
-                pvUcis: pvUcis.length > 0 ? pvUcis : prev ? prev.pvUcis : []
-              };
-            }
+          if (isBound && prev && prev.exact) return;
+
+          if (!prev || infoDepth >= prev.depth || !isBound) {
+            pvMap[pvIdx] = {
+              depth: infoDepth,
+              exact: !isBound,
+              evalObj: parsedEval,
+              pvUcis: pvUcis.length > 0 ? pvUcis : prev ? prev.pvUcis : []
+            };
           }
         } else if (line.indexOf('bestmove ') === 0) {
           if (!finished) {
             finished = true;
             cleanup();
-            resolve(finalizeLines());
+            const parts = line.split(/\s+/);
+            const bm = parts[1] && parts[1] !== '(none)' ? parts[1] : null;
+            resolve(finalizeLines(bm));
           }
         }
       }
@@ -369,7 +373,8 @@
         if (!finished) {
           finished = true;
           cleanup();
-          reject(new Error('Erro no Stockfish: ' + (err.message || 'falha no worker')));
+          resetWorkerOnAbort();
+          reject(new Error('Erro no Stockfish 19: ' + (err.message || 'falha no worker')));
         }
       }
 
@@ -382,7 +387,7 @@
 
   function analyzePositionMultiPV(fen, turn, depth, multiPvCount) {
     const task = chatQueue.then(function () {
-      return runMultiPvInternal(fen, turn, depth, multiPvCount);
+      return evaluateMultiPvOnWorker('chat', fen, turn, depth || 13, multiPvCount || 3, null);
     });
     chatQueue = task.catch(function () {});
     return task;
@@ -401,7 +406,6 @@
 
     const candidates = [clean];
 
-    // Convert promotion suffix =D/=T/=C/=B -> =Q/=R/=N/=B
     function convertPromo(str) {
       return str
         .replace(/=[Dd]$/, '=Q')
@@ -427,7 +431,6 @@
     const clean = stripSanCheck(token);
     if (!clean) return null;
 
-    // 1. Exact English SAN match (castling case-insensitive)
     const castlingNorm = /^[0oO]-[0oO]-[0oO]$/.test(clean)
       ? 'O-O-O'
       : /^[0oO]-[0oO]$/.test(clean)
@@ -446,7 +449,6 @@
     });
     if (exactHit) return exactHit;
 
-    // 2. UCI match (e.g., g1f3, e7e8q)
     const lower = clean.toLowerCase();
     if (/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(lower)) {
       const uciHit = legalMoves.find(function (m) {
@@ -455,11 +457,9 @@
       if (uciHit) return uciHit;
     }
 
-    // 3. Portuguese piece prefix & promotion conversion
     const ptCandidates = ptMoveToEnCandidates(clean);
     for (let i = 0; i < ptCandidates.length; i += 1) {
       const cand = ptCandidates[i];
-      // Avoid mapping lowercase pawn/word tokens like 'c5' unless it cannot be a pawn move
       const isLowerPrefix = /^[cdtrb]/.test(clean);
       if (isLowerPrefix && /^[a-h][1-8]$/.test(clean)) {
         continue;
@@ -617,7 +617,7 @@
   }
 
   async function analyzeForChat(fen, turn, question) {
-    const current = await analyzePositionMultiPV(fen, turn, 11, 3);
+    const current = await analyzePositionMultiPV(fen, turn, 13, 3);
     const altCandidate = extractAlternativeMoveFromQuestion(question, fen);
 
     if (!altCandidate) {
@@ -637,7 +637,7 @@
     const afterAlt = await analyzePositionMultiPV(
       altCandidate.fenAfter,
       altCandidate.turnAfter,
-      11,
+      13,
       1
     );
 
@@ -660,20 +660,106 @@
     };
   }
 
-  function classifyMove(winDrop, isEngineBest) {
-    if (winDrop >= 18) {
-      return { key: 'capivara', label: 'Capivara', symbol: '??' };
+  function countMaterialFor(chess, color) {
+    const board = chess.board();
+    let total = 0;
+    for (let r = 0; r < 8; r += 1) {
+      for (let c = 0; c < 8; c += 1) {
+        const sq = board[r][c];
+        if (!sq) continue;
+        const val = PIECE_VALUES[sq.type] || 0;
+        total += sq.color === color ? val : -val;
+      }
     }
-    if (winDrop >= 9) {
-      return { key: 'erro', label: 'Erro', symbol: '?' };
+    return total;
+  }
+
+  function isBrilliantSacrifice(fenBefore, fenAfter, moveUci, moverColor) {
+    if (typeof global.Chess !== 'function' || !fenBefore || !fenAfter) return false;
+    if (moveUci && moveUci.length > 4) return false;
+
+    const chessBefore = new global.Chess(fenBefore);
+    const chessAfter = new global.Chess(fenAfter);
+    const gainOnMove = countMaterialFor(chessAfter, moverColor) - countMaterialFor(chessBefore, moverColor);
+
+    const oppMoves = chessAfter.moves({ verbose: true });
+    for (let i = 0; i < oppMoves.length; i += 1) {
+      const oppMove = oppMoves[i];
+      if (!oppMove.captured || oppMove.captured === 'p') continue;
+
+      const oppGain = PIECE_VALUES[oppMove.captured] || 0;
+      const simAfterOpp = new global.Chess(fenAfter);
+      const applied = simAfterOpp.move(oppMove);
+      if (!applied) continue;
+
+      let bestRecapVal = 0;
+      const moverRecaps = simAfterOpp.moves({ verbose: true });
+      for (let j = 0; j < moverRecaps.length; j += 1) {
+        const recap = moverRecaps[j];
+        if (recap.to === oppMove.to && recap.captured) {
+          const attVal = PIECE_VALUES[oppMove.piece] || 0;
+          if (attVal > bestRecapVal) bestRecapVal = attVal;
+        }
+      }
+
+      const netLoss = oppGain - bestRecapVal - Math.max(0, gainOnMove);
+      if (netLoss >= 2) {
+        return true;
+      }
     }
-    if (winDrop >= 5) {
+
+    return false;
+  }
+
+  function classifyMove(ctx) {
+    const winDrop = ctx.winDrop;
+    const isEngineBest = ctx.isEngineBest;
+
+    if (ctx.isBookMove && winDrop <= 15) {
+      return { key: 'livro', label: 'Livro', symbol: 'L' };
+    }
+    if (ctx.legalMoveCount === 1) {
+      return { key: 'forcado', label: 'Forçado', symbol: '□' };
+    }
+
+    if (
+      (isEngineBest || winDrop <= 1.5) &&
+      ctx.pAfterForMover >= 35 &&
+      ctx.pBeforeForMover < 92 &&
+      ctx.isSacrifice
+    ) {
+      return { key: 'brilhante', label: 'Brilhante', symbol: '!!' };
+    }
+
+    if (
+      (isEngineBest || winDrop <= 0.5) &&
+      ctx.secondGap !== null &&
+      ctx.secondGap >= 10 &&
+      ctx.pAfterForMover >= 25 &&
+      ctx.pBeforeForMover < 92
+    ) {
+      return { key: 'otimo', label: 'Ótimo', symbol: '!' };
+    }
+
+    if (isEngineBest || winDrop <= 0.5) {
+      return { key: 'melhor', label: 'Melhor', symbol: '★' };
+    }
+    if (winDrop <= 2.5) {
+      return { key: 'excelente', label: 'Excelente', symbol: '' };
+    }
+    if (winDrop <= 5) {
+      return { key: 'bom', label: 'Bom', symbol: '' };
+    }
+    if (winDrop <= 10) {
       return { key: 'imprecisao', label: 'Imprecisão', symbol: '?!' };
     }
-    if (isEngineBest || winDrop < 1) {
-      return { key: 'melhor', label: 'Melhor', symbol: '' };
+    if (winDrop >= 12 && ctx.pBeforeForMover >= 78 && ctx.pAfterForMover >= 45) {
+      return { key: 'chance_perdida', label: 'Chance Perdida', symbol: '×' };
     }
-    return { key: 'bom', label: 'Bom', symbol: '' };
+    if (winDrop <= 18) {
+      return { key: 'erro', label: 'Erro', symbol: '?' };
+    }
+    return { key: 'capivara', label: 'Capivara', symbol: '??' };
   }
 
   function computeMoveAccuracy(winDrop) {
@@ -682,25 +768,14 @@
     return Math.max(0, Math.min(100, acc));
   }
 
-  function uciToMoveDetails(fen, uci) {
-    if (!uci || uci.length < 4 || typeof global.Chess !== 'function') {
-      return { san: uci || '-', from: null, to: null };
-    }
-    const from = uci.slice(0, 2);
-    const to = uci.slice(2, 4);
-    const promotion = uci.length > 4 ? uci[4] : undefined;
-
-    const temp = new global.Chess(fen);
-    const moveObj = temp.move({ from: from, to: to, promotion: promotion });
-    return {
-      san: moveObj ? moveObj.san : uci,
-      from: from,
-      to: to
-    };
-  }
-
-  function buildGameReview(positions, evals, bestMoves) {
+  function buildGameReview(positions, evals, bestMoves, secondEvals) {
     const winProb = ChessApp.board.winProbabilityWhite;
+    const opening =
+      ChessApp.openings && typeof ChessApp.openings.findOpening === 'function'
+        ? ChessApp.openings.findOpening(positions)
+        : null;
+    const bookPlies = opening ? opening.bookPlies : 0;
+
     const allReviews = [];
     const reviewsByPly = {};
     const badgeMap = {};
@@ -710,19 +785,58 @@
       const posAfter = positions[ply];
       const evalBefore = evals[ply - 1] || { type: 'cp', value: 0 };
       const evalAfter = evals[ply] || { type: 'cp', value: 0 };
+      const secondEval = Array.isArray(secondEvals) ? secondEvals[ply - 1] || null : null;
       const bestUci = bestMoves[ply - 1] || null;
 
-      const pBefore = winProb(evalBefore);
-      const pAfter = winProb(evalAfter);
+      const pBeforeWhite = winProb(evalBefore);
+      const pAfterWhite = winProb(evalAfter);
       const mover = posBefore.turn;
-      const rawDrop = mover === 'w' ? pBefore - pAfter : pAfter - pBefore;
-      const winDrop = Math.max(0, rawDrop);
-      const isEngineBest = Boolean(!bestUci || (posAfter.uci && posAfter.uci === bestUci));
+      const pBeforeForMover = mover === 'w' ? pBeforeWhite : 100 - pBeforeWhite;
+      const pAfterForMover = mover === 'w' ? pAfterWhite : 100 - pAfterWhite;
+      const winDrop = Math.max(0, pBeforeForMover - pAfterForMover);
 
-      const severity = classifyMove(winDrop, isEngineBest);
+      let secondGap = null;
+      if (secondEval) {
+        const pSecondWhite = winProb(secondEval);
+        const pSecondForMover = mover === 'w' ? pSecondWhite : 100 - pSecondWhite;
+        secondGap = pBeforeForMover - pSecondForMover;
+      }
+
+      let legalMoveCount = 2;
+      if (typeof global.Chess === 'function') {
+        try {
+          const ch = new global.Chess(posBefore.fen);
+          legalMoveCount = ch.moves().length;
+        } catch (e) {}
+      }
+
+      const isEngineBest = Boolean(!bestUci || (posAfter.uci && posAfter.uci === bestUci));
+      const isBookMove = ply <= bookPlies;
+      const canCheckSacrifice =
+        !isBookMove &&
+        legalMoveCount > 1 &&
+        (isEngineBest || winDrop <= 1.5) &&
+        pAfterForMover >= 35 &&
+        pBeforeForMover < 92;
+      const isSacrifice = canCheckSacrifice
+        ? isBrilliantSacrifice(posBefore.fen, posAfter.fen, posAfter.uci, mover)
+        : false;
+
+      const severity = classifyMove({
+        winDrop: winDrop,
+        isEngineBest: isEngineBest,
+        isBookMove: isBookMove,
+        legalMoveCount: legalMoveCount,
+        pBeforeForMover: pBeforeForMover,
+        pAfterForMover: pAfterForMover,
+        secondGap: secondGap,
+        isSacrifice: isSacrifice
+      });
+
       const bestDetails = bestUci
         ? uciToMoveDetails(posBefore.fen, bestUci)
         : { san: posAfter.san, from: posAfter.from, to: posAfter.to };
+      const isMistake = MISTAKE_KEYS.has(severity.key);
 
       const review = {
         ply: ply,
@@ -742,13 +856,13 @@
         winDrop: winDrop,
         accuracy: computeMoveAccuracy(winDrop),
         severity: severity,
-        isMistake: winDrop >= 5,
+        isMistake: isMistake,
         isCritical: false
       };
 
       allReviews.push(review);
       reviewsByPly[ply] = review;
-      if (review.isMistake) {
+      if (HIGHLIGHT_BADGE_KEYS.has(severity.key)) {
         badgeMap[ply] = severity;
       }
     }
@@ -770,7 +884,8 @@
     return {
       allReviews: allReviews,
       reviewsByPly: reviewsByPly,
-      badgeMap: badgeMap
+      badgeMap: badgeMap,
+      opening: opening
     };
   }
 
@@ -781,67 +896,80 @@
     const onComplete = (callbacks && callbacks.onComplete) || function () {};
     const onError = (callbacks && callbacks.onError) || function () {};
 
-    let w;
+    const isCancelled = function () {
+      return myRunId !== currentRunId;
+    };
+
     try {
-      w = createFreshWorker();
-      await initWorker(w);
+      const w = await ensureWorker('analysis');
+      if (isCancelled()) return;
+      w.postMessage('ucinewgame');
+      await waitForReady(w);
     } catch (err) {
-      if (myRunId === currentRunId) {
+      if (!isCancelled()) {
         onError(err);
       }
       return;
     }
 
-    if (myRunId !== currentRunId) return;
+    if (isCancelled()) return;
 
     const total = positions.length;
     const evals = new Array(total).fill(null);
     const bestMoves = new Array(total).fill(null);
+    const secondEvals = new Array(total).fill(null);
 
     try {
       for (let i = 0; i < total; i += 1) {
-        if (myRunId !== currentRunId) return;
+        if (isCancelled()) return;
 
         const pos = positions[i];
-        const res = await evaluatePosition(w, pos.fen, pos.turn, depth, myRunId);
-        if (!res || myRunId !== currentRunId) return;
+        const res = await evaluateMultiPvOnWorker(
+          'analysis',
+          pos.fen,
+          pos.turn,
+          depth,
+          2,
+          isCancelled
+        );
+        if (!res || isCancelled()) return;
 
         evals[i] = res.evalObj;
-        bestMoves[i] = res.bestMoveUci;
+        bestMoves[i] = res.lines && res.lines[0] ? res.lines[0].bestUci : null;
+        secondEvals[i] = res.lines && res.lines[1] ? res.lines[1].evalObj : null;
 
         onProgress({
           completed: i + 1,
           total: total,
           ply: i,
           evals: evals,
-          bestMoves: bestMoves
+          bestMoves: bestMoves,
+          secondEvals: secondEvals
         });
       }
 
-      if (myRunId !== currentRunId) return;
-      const result = buildGameReview(positions, evals, bestMoves);
+      if (isCancelled()) return;
+      const result = buildGameReview(positions, evals, bestMoves, secondEvals);
       onComplete({
         evals: evals,
         bestMoves: bestMoves,
+        secondEvals: secondEvals,
         allReviews: result.allReviews,
         reviewsByPly: result.reviewsByPly,
         badgeMap: result.badgeMap,
+        opening: result.opening,
         depth: depth
       });
     } catch (err) {
-      if (myRunId === currentRunId) {
+      if (!isCancelled()) {
         onError(err);
-      }
-    } finally {
-      if (myRunId === currentRunId) {
-        terminateWorker();
       }
     }
   }
 
   function cancelAnalysis() {
     currentRunId += 1;
-    terminateWorker();
+    terminateAnalysisWorker();
   }
 
   ChessApp.engine = {
