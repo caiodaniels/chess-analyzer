@@ -55,10 +55,7 @@
       let migrated = false;
 
       if (!parsed || !parsed.settingsVersion || parsed.settingsVersion < SETTINGS_VERSION) {
-        if (
-          DEPRECATED_GEMINI_MODELS.has(merged.geminiModel) ||
-          merged.geminiModel === 'gemini-3.8-flash'
-        ) {
+        if (DEPRECATED_GEMINI_MODELS.has(merged.geminiModel)) {
           merged.geminiModel = DEFAULT_SETTINGS.geminiModel;
           migrated = true;
         }
@@ -92,12 +89,16 @@
     const merged = Object.assign({}, DEFAULT_SETTINGS, next || {}, {
       settingsVersion: SETTINGS_VERSION
     });
-    global.localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+    try {
+      global.localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+    } catch (e) {}
     return merged;
   }
 
   function clearSettings() {
-    global.localStorage.removeItem(STORAGE_KEY);
+    try {
+      global.localStorage.removeItem(STORAGE_KEY);
+    } catch (e) {}
     return Object.assign({}, DEFAULT_SETTINGS);
   }
 
@@ -256,50 +257,90 @@
     return err;
   }
 
+  async function fetchWithTimeout(url, options, timeoutMs) {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller
+      ? setTimeout(function () {
+          controller.abort();
+        }, timeoutMs || 25000)
+      : null;
+    try {
+      const opts = Object.assign({}, options || {});
+      if (controller) opts.signal = controller.signal;
+      return await fetch(url, opts);
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('Tempo esgotado ao aguardar resposta da IA. Tente novamente.');
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   async function callGeminiPayload(apiKey, model, payload) {
     const url =
       'https://generativelanguage.googleapis.com/v1beta/models/' +
       encodeURIComponent(model) +
       ':generateContent';
 
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey
+    const resp = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey
+        },
+        body: JSON.stringify(payload)
       },
-      body: JSON.stringify(payload)
-    });
+      25000
+    );
 
     if (!resp.ok) {
       throw await buildHttpError('gemini', resp);
     }
 
     const data = await resp.json();
-    const text =
-      data &&
-      data.candidates &&
-      data.candidates[0] &&
-      data.candidates[0].content &&
-      data.candidates[0].content.parts &&
-      data.candidates[0].content.parts[0] &&
-      data.candidates[0].content.parts[0].text;
+    const candidate = data && data.candidates && data.candidates[0];
+    const parts = candidate && candidate.content && candidate.content.parts;
+    const text = Array.isArray(parts)
+      ? parts
+          .filter(function (p) {
+            return p && !p.thought && typeof p.text === 'string' && p.text.trim();
+          })
+          .map(function (p) {
+            return p.text.trim();
+          })
+          .join('\n\n')
+      : '';
 
     if (!text) {
-      throw new Error('O Gemini retornou uma resposta vazia. Tente novamente.');
+      const blockReason = data && data.promptFeedback && data.promptFeedback.blockReason;
+      const finishReason = candidate && candidate.finishReason;
+      const extra = blockReason
+        ? ' (bloqueio: ' + blockReason + ')'
+        : finishReason
+        ? ' (motivo: ' + finishReason + ')'
+        : '';
+      throw new Error('O Gemini retornou uma resposta vazia' + extra + '. Tente novamente.');
     }
-    return text.trim();
+    return text;
   }
 
   async function callGroqPayload(apiKey, model, payload) {
-    const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer ' + apiKey
+    const resp = await fetchWithTimeout(
+      'https://api.groq.com/openai/v1/chat/completions',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + apiKey
+        },
+        body: JSON.stringify(payload)
       },
-      body: JSON.stringify(payload)
-    });
+      25000
+    );
 
     if (!resp.ok) {
       throw await buildHttpError('groq', resp);
@@ -345,13 +386,24 @@
     });
   }
 
-  function callGeminiChat(apiKey, model, systemContext, messages) {
-    const contents = messages.map(function (m) {
-      return {
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }]
-      };
+  function normalizeGeminiMessages(messages) {
+    const normalized = [];
+    messages.forEach(function (m) {
+      if (!m || !m.content) return;
+      const role = m.role === 'assistant' ? 'model' : 'user';
+      if (normalized.length === 0 && role === 'model') return;
+      const prev = normalized[normalized.length - 1];
+      if (prev && prev.role === role) {
+        prev.parts[0].text += '\n\n' + m.content;
+      } else {
+        normalized.push({ role: role, parts: [{ text: m.content }] });
+      }
     });
+    return normalized;
+  }
+
+  function callGeminiChat(apiKey, model, systemContext, messages) {
+    const contents = normalizeGeminiMessages(messages);
     return callGeminiPayload(apiKey, model, {
       systemInstruction: { parts: [{ text: systemContext }] },
       contents: contents,
@@ -393,9 +445,11 @@
 
   async function discoverGeminiModels(apiKey) {
     const url = 'https://generativelanguage.googleapis.com/v1beta/models';
-    const resp = await fetch(url, {
-      headers: { 'x-goog-api-key': apiKey }
-    });
+    const resp = await fetchWithTimeout(
+      url,
+      { headers: { 'x-goog-api-key': apiKey } },
+      12000
+    );
     if (!resp.ok) {
       throw new Error('Não foi possível listar modelos do Gemini (código ' + resp.status + ').');
     }
@@ -435,9 +489,11 @@
   }
 
   async function discoverGroqModels(apiKey) {
-    const resp = await fetch('https://api.groq.com/openai/v1/models', {
-      headers: { Authorization: 'Bearer ' + apiKey }
-    });
+    const resp = await fetchWithTimeout(
+      'https://api.groq.com/openai/v1/models',
+      { headers: { Authorization: 'Bearer ' + apiKey } },
+      12000
+    );
     if (!resp.ok) {
       throw new Error('Não foi possível listar modelos da Groq (código ' + resp.status + ').');
     }

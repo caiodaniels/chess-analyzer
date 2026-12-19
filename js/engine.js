@@ -28,6 +28,7 @@
   let chatWorker = null;
   let chatInitPromise = null;
   let chatQueue = Promise.resolve();
+  let chatRunId = 0;
 
   function terminateAnalysisWorker() {
     analysisInitPromise = null;
@@ -107,23 +108,53 @@
     return analysisInitPromise;
   }
 
-  function waitForReady(w) {
+  function waitForReady(w, isCancelledFn) {
     return new Promise(function (resolve, reject) {
+      let finished = false;
       const timer = setTimeout(function () {
-        w.removeEventListener('message', onMsg);
-        reject(new Error('Stockfish não respondeu a tempo.'));
+        if (!finished) {
+          finished = true;
+          cleanup();
+          reject(new Error('Stockfish não respondeu a tempo.'));
+        }
       }, 15000);
+
+      const cancelInterval = isCancelledFn
+        ? setInterval(function () {
+            if (!finished && isCancelledFn()) {
+              finished = true;
+              cleanup();
+              resolve(false);
+            }
+          }, 60)
+        : null;
+
+      function cleanup() {
+        clearTimeout(timer);
+        if (cancelInterval) clearInterval(cancelInterval);
+        w.removeEventListener('message', onMsg);
+        w.removeEventListener('error', onErr);
+      }
 
       function onMsg(e) {
         const line = typeof e.data === 'string' ? e.data : '';
-        if (line === 'readyok') {
-          clearTimeout(timer);
-          w.removeEventListener('message', onMsg);
-          resolve();
+        if (line === 'readyok' && !finished) {
+          finished = true;
+          cleanup();
+          resolve(true);
+        }
+      }
+
+      function onErr(err) {
+        if (!finished) {
+          finished = true;
+          cleanup();
+          reject(new Error('Erro no Stockfish 19: ' + (err.message || 'falha no worker')));
         }
       }
 
       w.addEventListener('message', onMsg);
+      w.addEventListener('error', onErr);
       w.postMessage('isready');
     });
   }
@@ -132,6 +163,9 @@
     const mateMatch = line.match(/\bscore\s+mate\s+(-?\d+)/);
     if (mateMatch) {
       let val = parseInt(mateMatch[1], 10);
+      if (val === 0) {
+        return { type: 'mate', value: turn === 'w' ? -1 : 1 };
+      }
       if (turn === 'b') val = -val;
       return { type: 'mate', value: val };
     }
@@ -225,7 +259,8 @@
 
     if (w._currentMultiPv !== pvCount) {
       w.postMessage('setoption name MultiPV value ' + pvCount);
-      await waitForReady(w);
+      const ready = await waitForReady(w, isCancelledFn);
+      if (!ready) return null;
       w._currentMultiPv = pvCount;
     }
 
@@ -348,9 +383,12 @@
           const pvUcis = pvMatch ? pvMatch[1].trim().split(/\s+/) : [];
 
           const prev = pvMap[pvIdx];
-          if (isBound && prev && prev.exact) return;
+          if (isBound && prev && prev.exact && infoDepth <= prev.depth) return;
 
-          if (!prev || infoDepth >= prev.depth || !isBound) {
+          if (!prev || infoDepth > prev.depth || (infoDepth === prev.depth && !isBound)) {
+            if (infoDepth > (prev ? prev.depth : -1) && pvUcis.length === 0) {
+              return;
+            }
             pvMap[pvIdx] = {
               depth: infoDepth,
               exact: !isBound,
@@ -385,12 +423,22 @@
     });
   }
 
-  function analyzePositionMultiPV(fen, turn, depth, multiPvCount) {
+  function analyzePositionMultiPV(fen, turn, depth, multiPvCount, isCancelledFn) {
     const task = chatQueue.then(function () {
-      return evaluateMultiPvOnWorker('chat', fen, turn, depth || 13, multiPvCount || 3, null);
+      if (isCancelledFn && isCancelledFn()) return null;
+      return evaluateMultiPvOnWorker('chat', fen, turn, depth || 13, multiPvCount || 3, isCancelledFn);
     });
     chatQueue = task.catch(function () {});
     return task;
+  }
+
+  function cancelChatAnalysis() {
+    chatRunId += 1;
+    if (chatWorker) {
+      try {
+        chatWorker.postMessage('stop');
+      } catch (e) {}
+    }
   }
 
   function stripSanCheck(san) {
@@ -461,7 +509,10 @@
     for (let i = 0; i < ptCandidates.length; i += 1) {
       const cand = ptCandidates[i];
       const isLowerPrefix = /^[cdtrb]/.test(clean);
-      if (isLowerPrefix && /^[a-h][1-8]$/.test(clean)) {
+      if (
+        isLowerPrefix &&
+        (/^[a-h][1-8]$/.test(clean) || /^[a-h]x[a-h][1-8](=[a-zA-Z])?$/.test(clean))
+      ) {
         continue;
       }
       const ptHit = legalMoves.find(function (m) {
@@ -617,7 +668,14 @@
   }
 
   async function analyzeForChat(fen, turn, question) {
-    const current = await analyzePositionMultiPV(fen, turn, 13, 3);
+    chatRunId += 1;
+    const myChatRunId = chatRunId;
+    const isCancelled = function () {
+      return myChatRunId !== chatRunId;
+    };
+
+    const current = await analyzePositionMultiPV(fen, turn, 13, 3, isCancelled);
+    if (!current || isCancelled()) return null;
     const altCandidate = extractAlternativeMoveFromQuestion(question, fen);
 
     if (!altCandidate) {
@@ -638,8 +696,10 @@
       altCandidate.fenAfter,
       altCandidate.turnAfter,
       13,
-      1
+      1,
+      isCancelled
     );
+    if (!afterAlt || isCancelled()) return null;
 
     const bestReply = afterAlt.lines && afterAlt.lines[0] ? afterAlt.lines[0] : null;
     return {
@@ -674,21 +734,32 @@
     return total;
   }
 
-  function isBrilliantSacrifice(fenBefore, fenAfter, moveUci, moverColor) {
-    if (typeof global.Chess !== 'function' || !fenBefore || !fenAfter) return false;
-    if (moveUci && moveUci.length > 4) return false;
+  function getNetHangingBySquare(fen, sideColor) {
+    const hanging = {};
+    if (typeof global.Chess !== 'function' || !fen) return hanging;
 
-    const chessBefore = new global.Chess(fenBefore);
-    const chessAfter = new global.Chess(fenAfter);
-    const gainOnMove = countMaterialFor(chessAfter, moverColor) - countMaterialFor(chessBefore, moverColor);
+    const parts = fen.split(' ');
+    if (parts.length < 2) return hanging;
+    const oppColor = sideColor === 'w' ? 'b' : 'w';
+    const oppFen =
+      parts[1] === oppColor
+        ? fen
+        : [parts[0], oppColor, parts[2] || '-', '-', '0', parts[5] || '1'].join(' ');
 
-    const oppMoves = chessAfter.moves({ verbose: true });
+    let oppChess;
+    try {
+      oppChess = new global.Chess(oppFen);
+    } catch (e) {
+      return hanging;
+    }
+
+    const oppMoves = oppChess.moves({ verbose: true });
     for (let i = 0; i < oppMoves.length; i += 1) {
       const oppMove = oppMoves[i];
       if (!oppMove.captured || oppMove.captured === 'p') continue;
 
       const oppGain = PIECE_VALUES[oppMove.captured] || 0;
-      const simAfterOpp = new global.Chess(fenAfter);
+      const simAfterOpp = new global.Chess(oppFen);
       const applied = simAfterOpp.move(oppMove);
       if (!applied) continue;
 
@@ -697,13 +768,37 @@
       for (let j = 0; j < moverRecaps.length; j += 1) {
         const recap = moverRecaps[j];
         if (recap.to === oppMove.to && recap.captured) {
-          const attVal = PIECE_VALUES[oppMove.piece] || 0;
-          if (attVal > bestRecapVal) bestRecapVal = attVal;
+          bestRecapVal = PIECE_VALUES[oppMove.piece] || 0;
+          break;
         }
       }
 
-      const netLoss = oppGain - bestRecapVal - Math.max(0, gainOnMove);
-      if (netLoss >= 2) {
+      const sqLoss = oppGain - bestRecapVal;
+      if (sqLoss > (hanging[oppMove.to] || 0)) {
+        hanging[oppMove.to] = sqLoss;
+      }
+    }
+
+    return hanging;
+  }
+
+  function isBrilliantSacrifice(chessBefore, fenAfter, moveUci, moverColor) {
+    if (typeof global.Chess !== 'function' || !chessBefore || !fenAfter) return false;
+    if (moveUci && moveUci.length > 4) return false;
+
+    const chessAfter = new global.Chess(fenAfter);
+    const gainOnMove = countMaterialFor(chessAfter, moverColor) - countMaterialFor(chessBefore, moverColor);
+    const moveTo = moveUci ? moveUci.slice(2, 4) : null;
+
+    const preHanging = getNetHangingBySquare(chessBefore.fen(), moverColor);
+    const postHanging = getNetHangingBySquare(fenAfter, moverColor);
+
+    const squares = Object.keys(postHanging);
+    for (let i = 0; i < squares.length; i += 1) {
+      const sq = squares[i];
+      const lossAfter = postHanging[sq] - Math.max(0, gainOnMove);
+      const lossBefore = preHanging[sq] || 0;
+      if (lossAfter >= 2 && (sq === moveTo || postHanging[sq] > lossBefore)) {
         return true;
       }
     }
@@ -803,23 +898,26 @@
       }
 
       let legalMoveCount = 2;
+      let chessBefore = null;
       if (typeof global.Chess === 'function') {
         try {
-          const ch = new global.Chess(posBefore.fen);
-          legalMoveCount = ch.moves().length;
+          chessBefore = new global.Chess(posBefore.fen);
+          legalMoveCount = chessBefore.moves().length;
         } catch (e) {}
       }
 
-      const isEngineBest = Boolean(!bestUci || (posAfter.uci && posAfter.uci === bestUci));
+      const isEngineBest = Boolean(bestUci && posAfter.uci && posAfter.uci === bestUci);
       const isBookMove = ply <= bookPlies;
       const canCheckSacrifice =
+        Boolean(bestUci) &&
+        chessBefore &&
         !isBookMove &&
         legalMoveCount > 1 &&
         (isEngineBest || winDrop <= 1.5) &&
         pAfterForMover >= 35 &&
         pBeforeForMover < 92;
       const isSacrifice = canCheckSacrifice
-        ? isBrilliantSacrifice(posBefore.fen, posAfter.fen, posAfter.uci, mover)
+        ? isBrilliantSacrifice(chessBefore, posAfter.fen, posAfter.uci, mover)
         : false;
 
       const severity = classifyMove({
@@ -833,9 +931,20 @@
         isSacrifice: isSacrifice
       });
 
-      const bestDetails = bestUci
-        ? uciToMoveDetails(posBefore.fen, bestUci)
-        : { san: posAfter.san, from: posAfter.from, to: posAfter.to };
+      let bestDetails = { san: posAfter.san, from: posAfter.from, to: posAfter.to };
+      if (bestUci && bestUci.length >= 4 && chessBefore) {
+        const from = bestUci.slice(0, 2);
+        const to = bestUci.slice(2, 4);
+        const promotion = bestUci.length > 4 ? bestUci[4] : undefined;
+        const moveObj = chessBefore.move({ from: from, to: to, promotion: promotion });
+        bestDetails = {
+          san: moveObj ? moveObj.san : bestUci,
+          from: from,
+          to: to
+        };
+      } else if (bestUci) {
+        bestDetails = uciToMoveDetails(posBefore.fen, bestUci);
+      }
       const isMistake = MISTAKE_KEYS.has(severity.key);
 
       const review = {
@@ -901,10 +1010,10 @@
     };
 
     try {
-      const w = await ensureWorker('analysis');
+      let w = await ensureWorker('analysis');
       if (isCancelled()) return;
       w.postMessage('ucinewgame');
-      await waitForReady(w);
+      if (!(await waitForReady(w, isCancelled))) return;
     } catch (err) {
       if (!isCancelled()) {
         onError(err);
@@ -934,7 +1043,14 @@
         );
         if (!res || isCancelled()) return;
 
-        evals[i] = res.evalObj;
+        if (res.timedOut) {
+          const wNext = await ensureWorker('analysis');
+          if (isCancelled()) return;
+          wNext.postMessage('ucinewgame');
+          if (!(await waitForReady(wNext, isCancelled))) return;
+        }
+
+        evals[i] = res.lines && res.lines[0] ? res.evalObj : res.terminal ? res.evalObj : null;
         bestMoves[i] = res.lines && res.lines[0] ? res.lines[0].bestUci : null;
         secondEvals[i] = res.lines && res.lines[1] ? res.lines[1].evalObj : null;
 
@@ -976,6 +1092,7 @@
     analyzeGame,
     buildGameReview,
     cancelAnalysis,
+    cancelChatAnalysis,
     analyzePositionMultiPV,
     extractAlternativeMoveFromQuestion,
     findMovesInText,

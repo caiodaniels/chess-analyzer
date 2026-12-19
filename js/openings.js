@@ -117,10 +117,10 @@
     { uci: 'e2e4 e7e5 g1f3 b8c6 f1b5', eco: 'C60', name: 'Ruy Lopez (Espanhola)' },
     { uci: 'e2e4 e7e5 g1f3 b8c6 f1b5 g8f6', eco: 'C65', name: 'Ruy Lopez: Defesa Berlim' },
     { uci: 'e2e4 e7e5 g1f3 b8c6 f1b5 a7a6', eco: 'C70', name: 'Ruy Lopez: Defesa Morphy' },
-    { uci: 'e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 f1a4 g8f6 e1g1', eco: 'C84', name: 'Ruy Lopez Fechada' },
-    { uci: 'e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 f1a4 g8f6 e1g1 f6e4', eco: 'C80', name: 'Ruy Lopez Aberta' },
-    { uci: 'e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 f1a4 g8f6 e1g1 f8e7', eco: 'C88', name: 'Ruy Lopez Fechada' },
-    { uci: 'e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 f1a4 g8f6 e1g1 f8e7 f1e1 b7b5 f1b3 d7d6 c2c3 e1g1', eco: 'C92', name: 'Ruy Lopez: Variante Principal' },
+    { uci: 'e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1', eco: 'C84', name: 'Ruy Lopez Fechada' },
+    { uci: 'e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f6e4', eco: 'C80', name: 'Ruy Lopez Aberta' },
+    { uci: 'e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7', eco: 'C88', name: 'Ruy Lopez Fechada' },
+    { uci: 'e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d6 c2c3 e8g8', eco: 'C92', name: 'Ruy Lopez: Variante Principal' },
 
     // Gambito da Dama & Eslava (D00 - D99)
     { uci: 'd2d4 d7d5', eco: 'D00', name: 'Abertura do Peão da Dama' },
@@ -146,7 +146,7 @@
     { uci: 'd2d4 g8f6 c2c4 g7g6', eco: 'E60', name: 'Defesa Índia do Rei' },
     { uci: 'd2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6', eco: 'E70', name: 'Índia do Rei Clássica' },
     { uci: 'd2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6 f2f3', eco: 'E80', name: 'Índia do Rei Sämisch' },
-    { uci: 'd2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6 g1f3 e1g1 f1e2 e7e5', eco: 'E92', name: 'Índia do Rei Principal' }
+    { uci: 'd2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6 g1f3 e8g8 f1e2 e7e5', eco: 'E92', name: 'Índia do Rei Principal' }
   ];
 
   const OPENING_BY_LINE = new Map();

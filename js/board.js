@@ -49,24 +49,26 @@
     }
 
     let defs = '<defs>';
-    const uniqueColors = [];
-    arrows.forEach(function (arrow, idx) {
+    const markerByColor = new Map();
+    arrows.forEach(function (arrow) {
       const color = arrow.color || '#22c55e';
-      const markerId = 'arrowhead-' + idx;
-      uniqueColors.push({ markerId, color });
-      defs +=
-        '<marker id="' +
-        markerId +
-        '" markerWidth="4" markerHeight="4" refX="2.5" refY="2" orient="auto">' +
-        '<polygon points="0 0.4, 3.6 2, 0 3.6" fill="' +
-        color +
-        '" />' +
-        '</marker>';
+      if (!markerByColor.has(color)) {
+        const markerId = 'arrowhead-' + markerByColor.size;
+        markerByColor.set(color, markerId);
+        defs +=
+          '<marker id="' +
+          markerId +
+          '" markerWidth="4" markerHeight="4" refX="2.5" refY="2" orient="auto">' +
+          '<polygon points="0 0.4, 3.6 2, 0 3.6" fill="' +
+          color +
+          '" />' +
+          '</marker>';
+      }
     });
     defs += '</defs>';
 
     let lines = '';
-    arrows.forEach(function (arrow, idx) {
+    arrows.forEach(function (arrow) {
       const start = squareToCenter(arrow.from, orientation);
       const end = squareToCenter(arrow.to, orientation);
       if (!start || !end) return;
@@ -87,6 +89,7 @@
       const y2 = end.y - uy * endOffset;
 
       const color = arrow.color || '#22c55e';
+      const markerId = markerByColor.get(color);
       lines +=
         '<line x1="' +
         x1.toFixed(1) +
@@ -98,8 +101,8 @@
         y2.toFixed(1) +
         '" stroke="' +
         color +
-        '" stroke-width="15" stroke-linecap="round" stroke-opacity="0.88" marker-end="url(#arrowhead-' +
-        idx +
+        '" stroke-width="15" stroke-linecap="round" stroke-opacity="0.88" marker-end="url(#' +
+        markerId +
         ')" />';
     });
 
@@ -193,6 +196,7 @@
   function winProbabilityWhite(evalObj) {
     if (!evalObj) return 50;
     if (evalObj.type === 'mate') {
+      if (evalObj.value === 0) return 50;
       return evalObj.value > 0 ? 100 : 0;
     }
     const cp = Math.max(-2000, Math.min(2000, evalObj.value || 0));
@@ -202,6 +206,7 @@
   function formatEvalScore(evalObj) {
     if (!evalObj) return '0.0';
     if (evalObj.type === 'mate') {
+      if (evalObj.value === 0) return '#';
       if (evalObj.terminal) {
         return evalObj.value > 0 ? '1-0' : '0-1';
       }
@@ -222,14 +227,17 @@
     barEl.classList.toggle('flipped', isFlipped);
 
     let whitePct = winProbabilityWhite(evalObj);
-    if (evalObj && evalObj.type === 'mate') {
+    if (evalObj && evalObj.type === 'mate' && evalObj.value !== 0) {
       whitePct = evalObj.value > 0 ? 100 : 0;
     } else {
       whitePct = Math.max(4, Math.min(96, whitePct));
     }
 
+    const scoreText = formatEvalScore(evalObj);
     fillEl.style.height = whitePct.toFixed(1) + '%';
-    labelEl.textContent = formatEvalScore(evalObj);
+    labelEl.textContent = scoreText;
+    barEl.setAttribute('aria-valuenow', String(Math.round(whitePct)));
+    barEl.setAttribute('aria-valuetext', scoreText);
 
     const whiteAdvantage = !evalObj || evalObj.value >= 0;
     labelEl.classList.remove('eval-label-top', 'eval-label-bottom');

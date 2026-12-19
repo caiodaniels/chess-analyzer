@@ -133,7 +133,16 @@
         </div>
 
         <div class="board-stage">
-          <div id="eval-bar" class="eval-bar" aria-label="Barra de avaliação da posição">
+          <div
+            id="eval-bar"
+            class="eval-bar"
+            role="meter"
+            aria-label="Barra de avaliação da posição"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="50"
+            aria-valuetext="0.0"
+          >
             <div id="eval-bar-fill" class="eval-bar-fill" style="height: 50%"></div>
             <span id="eval-score-label" class="eval-score-label eval-label-bottom">0.0</span>
           </div>
@@ -417,15 +426,31 @@
       </div>
       <div class="modal-body">
         <div class="tutorial-tabs" role="tablist">
-          <button class="tutorial-tab-btn active" type="button" data-tutorial-tab="gemini">
+          <button
+            id="tutorial-tab-gemini"
+            class="tutorial-tab-btn active"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            aria-controls="tutorial-panel-gemini"
+            data-tutorial-tab="gemini"
+          >
             1. Google Gemini
           </button>
-          <button class="tutorial-tab-btn" type="button" data-tutorial-tab="groq">
+          <button
+            id="tutorial-tab-groq"
+            class="tutorial-tab-btn"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="tutorial-panel-groq"
+            data-tutorial-tab="groq"
+          >
             2. Groq
           </button>
         </div>
 
-        <div id="tutorial-panel-gemini" class="tutorial-panel active">
+        <div id="tutorial-panel-gemini" class="tutorial-panel active" role="tabpanel" aria-labelledby="tutorial-tab-gemini">
           <h3>Como criar sua chave gratuita no Google AI Studio (Gemini)</h3>
           <p>O plano gratuito do Google permite explicar dezenas de partidas por dia sem precisar colocar cartão de crédito.</p>
           <ol class="tutorial-steps">
@@ -440,7 +465,7 @@
           </div>
         </div>
 
-        <div id="tutorial-panel-groq" class="tutorial-panel hidden">
+        <div id="tutorial-panel-groq" class="tutorial-panel hidden" role="tabpanel" aria-labelledby="tutorial-tab-groq">
           <h3>Como criar sua chave gratuita na Groq</h3>
           <p>A Groq oferece acesso gratuito a modelos abertos rápidos (como o Qwen 3.8 27B), ótimo como alternativa ao Gemini.</p>
           <ol class="tutorial-steps">

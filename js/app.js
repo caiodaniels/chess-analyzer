@@ -11,6 +11,15 @@
   const SESSION_GAME_STORAGE_KEY = 'xadrez_analise_session_game';
   const SESSION_GAME_VERSION = 2;
   const MAX_SESSION_STORAGE_CHARS = 250000;
+  const GRAPH_W = 360;
+  const GRAPH_H = 80;
+  const GRAPH_PAD_LEFT = 22;
+  const GRAPH_PAD_RIGHT = 6;
+  const GRAPH_MID_Y = 40;
+  const GRAPH_AMP = 33;
+
+  let lastFocusedEl = null;
+  let hideActiveTooltip = function () {};
 
   const UP_ARROW_SVG =
     '<svg class="btn-svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg>';
@@ -183,7 +192,9 @@
       .map(function (block) {
         const trimmed = block.trim();
         if (!trimmed) return '';
-        const withBold = trimmed.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+        const withBold = trimmed
+          .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+          .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
         return '<p>' + withBold.replace(/\n/g, '<br>') + '</p>';
       })
       .filter(Boolean);
@@ -221,13 +232,12 @@
       if (/^\s*\[.*\]\s*$/.test(line)) {
         headerLines.push(line.trim());
       } else {
-        moveLines.push(line);
+        moveLines.push(line.replace(/;.*$/, ''));
       }
     });
 
     let movetext = moveLines.join(' ');
     movetext = movetext.replace(/\{[^}]*\}/g, ' ');
-    movetext = movetext.replace(/;[^\r\n]*/g, ' ');
     let prev;
     do {
       prev = movetext;
@@ -285,7 +295,6 @@
     ];
 
     verboseHistory.forEach(function (mv, idx) {
-      const ply = idx + 1;
       const moverColor = replay.turn();
       if (idx > 0 && moverColor === 'w') {
         currentMoveNum += 1;
@@ -294,7 +303,7 @@
       if (!applied) return;
 
       positions.push({
-        ply: ply,
+        ply: positions.length,
         fen: replay.fen(),
         turn: replay.turn(),
         san: applied.san,
@@ -342,13 +351,10 @@
     els.arrowLegend.classList.toggle('hidden', !hasRed && !hasGreen && !hasBlue);
   }
 
-  function renderCurrentPosition() {
-    const arrows = [];
-    let hasRed = false;
-    let hasGreen = false;
-    let hasBlue = false;
-
+  function updateBoardAndEvalOnly() {
     if (state.positions.length === 0) {
+      const arrows = [];
+      let hasBlue = false;
       if (state.chatArrow && state.chatArrow.from && state.chatArrow.to) {
         arrows.push({ from: state.chatArrow.from, to: state.chatArrow.to, color: '#38bdf8' });
         hasBlue = true;
@@ -369,10 +375,13 @@
         state.orientation
       );
       updateArrowLegend(false, false, hasBlue);
-      updateNavButtons();
       return;
     }
 
+    const arrows = [];
+    let hasRed = false;
+    let hasGreen = false;
+    let hasBlue = false;
     const pos = state.positions[state.currentPly];
     const lastMove = pos.from && pos.to ? { from: pos.from, to: pos.to } : null;
 
@@ -394,7 +403,6 @@
     }
 
     updateArrowLegend(hasRed, hasGreen, hasBlue);
-
     ChessApp.board.renderBoard(
       els.chessboard,
       els.boardArrows,
@@ -403,7 +411,6 @@
       lastMove,
       arrows
     );
-
     const currentEval = state.evals[state.currentPly] || { type: 'cp', value: 0 };
     ChessApp.board.updateEvalBar(
       els.evalBar,
@@ -412,8 +419,28 @@
       currentEval,
       state.orientation
     );
+  }
 
+  function flipBoard() {
+    state.orientation = state.orientation === 'white' ? 'black' : 'white';
+    updatePlayerBars();
+    updateBoardAndEvalOnly();
+    saveSessionGame();
+  }
+
+  function updateGameResultBadge(headers) {
+    if (headers && headers.Result) {
+      els.gameResultBadge.textContent = 'Resultado: ' + headers.Result;
+      els.gameResultBadge.classList.remove('hidden');
+    } else {
+      els.gameResultBadge.classList.add('hidden');
+    }
+  }
+
+  function renderCurrentPosition() {
+    updateBoardAndEvalOnly();
     updateNavButtons();
+    if (state.positions.length === 0) return;
     highlightActiveMove();
     renderReviewPanel();
     renderAdvantageGraph();
@@ -434,12 +461,12 @@
       return;
     }
 
-    const W = 360;
-    const H = 80;
-    const PAD_LEFT = 22;
-    const PAD_RIGHT = 6;
-    const MID_Y = 40;
-    const AMP = 33;
+    const W = GRAPH_W;
+    const H = GRAPH_H;
+    const PAD_LEFT = GRAPH_PAD_LEFT;
+    const PAD_RIGHT = GRAPH_PAD_RIGHT;
+    const MID_Y = GRAPH_MID_Y;
+    const AMP = GRAPH_AMP;
     const maxPly = totalPlies - 1;
     const innerW = W - PAD_LEFT - PAD_RIGHT;
 
@@ -588,23 +615,34 @@
     }
 
     const frag = document.createDocumentFragment();
-    for (let ply = 1; ply < state.positions.length; ply += 2) {
-      const whitePos = state.positions[ply];
-      const blackPos = state.positions[ply + 1] || null;
-
+    let ply = 1;
+    while (ply < state.positions.length) {
+      const firstPos = state.positions[ply];
       const row = document.createElement('div');
       row.className = 'move-row';
 
       const numSpan = document.createElement('span');
       numSpan.className = 'move-num';
-      numSpan.textContent = whitePos.moveNumber + '.';
+      numSpan.textContent = firstPos.moveNumber + '.';
       row.appendChild(numSpan);
 
-      row.appendChild(createMoveButton(whitePos));
-      if (blackPos) {
-        row.appendChild(createMoveButton(blackPos));
+      if (firstPos.color === 'b') {
+        const placeholder = document.createElement('span');
+        placeholder.className = 'move-num';
+        placeholder.textContent = '...';
+        row.appendChild(placeholder);
+        row.appendChild(createMoveButton(firstPos));
+        ply += 1;
       } else {
-        row.appendChild(document.createElement('span'));
+        row.appendChild(createMoveButton(firstPos));
+        const blackPos = state.positions[ply + 1] || null;
+        if (blackPos && blackPos.color === 'b') {
+          row.appendChild(createMoveButton(blackPos));
+          ply += 2;
+        } else {
+          row.appendChild(document.createElement('span'));
+          ply += 1;
+        }
       }
 
       frag.appendChild(row);
@@ -1040,6 +1078,7 @@
       if (rowTip) {
         sev.dataset.tooltip = rowTip;
         sev.setAttribute('aria-label', rowTip);
+        sev.tabIndex = 0;
       }
       right.appendChild(sev);
 
@@ -1150,6 +1189,8 @@
               state.chatArrow.from === mv.from &&
               state.chatArrow.to === mv.to;
             chip.className = 'chat-move-chip' + (isSelected ? ' active' : '');
+            chip.dataset.from = mv.from;
+            chip.dataset.to = mv.to;
             chip.textContent = 'Seta: ' + mv.san;
             chip.addEventListener('click', function () {
               if (
@@ -1161,8 +1202,15 @@
               } else {
                 state.chatArrow = { from: mv.from, to: mv.to, san: mv.san };
               }
-              renderChatMessages();
-              renderCurrentPosition();
+              els.chatMessages.querySelectorAll('.chat-move-chip').forEach(function (btn) {
+                const active = Boolean(
+                  state.chatArrow &&
+                    btn.dataset.from === state.chatArrow.from &&
+                    btn.dataset.to === state.chatArrow.to
+                );
+                btn.classList.toggle('active', active);
+              });
+              updateBoardAndEvalOnly();
             });
             chipsWrap.appendChild(chip);
           });
@@ -1190,6 +1238,10 @@
     state.chatStatus = '';
     state.chatMessages = [];
     state.chatArrow = null;
+
+    if (ChessApp.engine && typeof ChessApp.engine.cancelChatAnalysis === 'function') {
+      ChessApp.engine.cancelChatAnalysis();
+    }
 
     if (els.chatContextBadge) {
       els.chatContextBadge.textContent = getCurrentPositionMeta().label;
@@ -1339,7 +1391,7 @@
 
     try {
       const analysis = await ChessApp.engine.analyzeForChat(meta.fen, meta.turn, question);
-      if (reqId !== state.chatRequestId) return;
+      if (!analysis || reqId !== state.chatRequestId) return;
 
       state.chatStatus = 'Consultando IA...';
       renderChatMessages();
@@ -1529,20 +1581,31 @@
         return false;
       }
 
+      const isValidEval = function (ev) {
+        return (
+          ev &&
+          (ev.type === 'cp' || ev.type === 'mate') &&
+          typeof ev.value === 'number' &&
+          Number.isFinite(ev.value)
+        );
+      };
+
       const parsed = parsePgnToPositions(saved.pgn);
       if (
         !Array.isArray(saved.evals) ||
         !Array.isArray(saved.bestMoves) ||
         saved.evals.length !== parsed.positions.length ||
-        saved.bestMoves.length !== parsed.positions.length
+        saved.bestMoves.length !== parsed.positions.length ||
+        !saved.evals.every(isValidEval)
       ) {
         clearSessionGame();
         return false;
       }
 
-      const secondEvals = Array.isArray(saved.secondEvals)
-        ? saved.secondEvals
-        : new Array(parsed.positions.length).fill(null);
+      const secondEvals =
+        Array.isArray(saved.secondEvals) && saved.secondEvals.length === parsed.positions.length
+          ? saved.secondEvals
+          : new Array(parsed.positions.length).fill(null);
 
       const result = ChessApp.engine.buildGameReview(
         parsed.positions,
@@ -1578,12 +1641,7 @@
       state.isAnalyzing = false;
       state.activeRecentGameId = saved.activeRecentGameId || null;
 
-      if (parsed.headers && parsed.headers.Result) {
-        els.gameResultBadge.textContent = 'Resultado: ' + parsed.headers.Result;
-        els.gameResultBadge.classList.remove('hidden');
-      } else {
-        els.gameResultBadge.classList.add('hidden');
-      }
+      updateGameResultBadge(parsed.headers);
 
       els.analysisProgressBar.style.width = '100%';
       els.analysisStatusText.textContent =
@@ -1603,10 +1661,10 @@
 
   function loadGameFromPgn(pgnText, options) {
     const opts = options || {};
+    const parsed = parsePgnToPositions(pgnText);
+
     ChessApp.engine.cancelAnalysis();
     clearSessionGame();
-
-    const parsed = parsePgnToPositions(pgnText);
 
     state.gameId = opts.gameId || 'pgn-' + Date.now();
     state.rawPgn = pgnText;
@@ -1629,12 +1687,7 @@
     state.explainErrors = {};
     state.collapsedExplainPly = {};
 
-    if (parsed.headers && parsed.headers.Result) {
-      els.gameResultBadge.textContent = 'Resultado: ' + parsed.headers.Result;
-      els.gameResultBadge.classList.remove('hidden');
-    } else {
-      els.gameResultBadge.classList.add('hidden');
-    }
+    updateGameResultBadge(parsed.headers);
 
     resetChatForCurrentPly();
     updatePlayerBars();
@@ -1668,6 +1721,7 @@
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'recent-game-item';
+      btn.dataset.gameId = g.id;
       if (g.id === state.activeRecentGameId) {
         btn.classList.add('active');
       }
@@ -1705,7 +1759,9 @@
       btn.addEventListener('click', function () {
         cancelPendingChessComSearch();
         state.activeRecentGameId = g.id;
-        renderRecentGamesList(username);
+        els.recentGamesList.querySelectorAll('.recent-game-item').forEach(function (item) {
+          item.classList.toggle('active', item.dataset.gameId === g.id);
+        });
         try {
           loadGameFromPgn(g.pgn, {
             gameId: g.id,
@@ -1925,7 +1981,16 @@
       provider === 'groq' ? 'Cole sua chave da Groq (gsk_...)' : 'Cole sua chave do Gemini (AIza...)';
   }
 
+  function focusModalFirst(modal) {
+    if (!modal) return;
+    const focusable = modal.querySelector(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled])'
+    );
+    if (focusable) focusable.focus();
+  }
+
   function openSettingsModal(noticeMsg) {
+    lastFocusedEl = document.activeElement;
     syncSettingsModalFields();
     els.aiApiKeyInput.type = 'password';
     els.btnToggleKeyVisibility.textContent = 'Mostrar';
@@ -1936,22 +2001,33 @@
       els.settingsNotice.classList.add('hidden');
     }
     els.settingsModal.classList.remove('hidden');
+    focusModalFirst(els.settingsModal);
   }
 
   function closeModal(modalId) {
     const modal = document.getElementById(modalId);
-    if (modal) modal.classList.add('hidden');
+    if (modal && !modal.classList.contains('hidden')) {
+      modal.classList.add('hidden');
+      if (lastFocusedEl && typeof lastFocusedEl.focus === 'function') {
+        lastFocusedEl.focus();
+        lastFocusedEl = null;
+      }
+    }
   }
 
   function openTutorialModal(tabName) {
+    lastFocusedEl = document.activeElement;
     switchTutorialTab(tabName || 'gemini');
     els.tutorialModal.classList.remove('hidden');
+    focusModalFirst(els.tutorialModal);
   }
 
   function switchTutorialTab(tabName) {
     const tabBtns = els.tutorialModal.querySelectorAll('.tutorial-tab-btn');
     tabBtns.forEach(function (btn) {
-      btn.classList.toggle('active', btn.dataset.tutorialTab === tabName);
+      const isActive = btn.dataset.tutorialTab === tabName;
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-selected', String(isActive));
     });
     ['gemini', 'groq'].forEach(function (name) {
       const panel = document.getElementById('tutorial-panel-' + name);
@@ -1985,11 +2061,7 @@
     els.btnLast.addEventListener('click', function () {
       goToPly(state.positions.length - 1);
     });
-    els.btnFlip.addEventListener('click', function () {
-      state.orientation = state.orientation === 'white' ? 'black' : 'white';
-      updatePlayerBars();
-      renderCurrentPosition();
-    });
+    els.btnFlip.addEventListener('click', flipBoard);
 
     els.btnDeepAnalysis.addEventListener('click', function () {
       startAnalysis(DEEP_DEPTH);
@@ -2036,9 +2108,12 @@
         if (!svg) return;
         const rect = svg.getBoundingClientRect();
         if (!rect.width) return;
-        const relX = ((ev.clientX - rect.left) / rect.width) * 360;
+        const relX = ((ev.clientX - rect.left) / rect.width) * GRAPH_W;
         const maxPly = state.positions.length - 1;
-        const ratio = Math.max(0, Math.min(1, (relX - 22) / (360 - 28)));
+        const ratio = Math.max(
+          0,
+          Math.min(1, (relX - GRAPH_PAD_LEFT) / (GRAPH_W - GRAPH_PAD_LEFT - GRAPH_PAD_RIGHT))
+        );
         const targetPly = Math.round(ratio * maxPly);
         goToPly(targetPly);
       });
@@ -2117,10 +2192,12 @@
 
     document.addEventListener('keydown', function (ev) {
       if (ev.key === 'Escape') {
+        hideActiveTooltip();
         closeModal('settings-modal');
         closeModal('tutorial-modal');
         return;
       }
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
       const tag = (ev.target && ev.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
@@ -2137,9 +2214,7 @@
         ev.preventDefault();
         goToPly(state.positions.length - 1);
       } else if (ev.key === 'f' || ev.key === 'F') {
-        state.orientation = state.orientation === 'white' ? 'black' : 'white';
-        updatePlayerBars();
-        renderCurrentPosition();
+        flipBoard();
       }
     });
   }
@@ -2228,15 +2303,16 @@
         const isTouchLike =
           lastPointerType === 'touch' ||
           (global.matchMedia && global.matchMedia('(hover: none)').matches);
-        const target = ev.target && ev.target.closest ? ev.target.closest('[data-tooltip]') : null;
+        const badgeTarget =
+          ev.target && ev.target.closest ? ev.target.closest('.severity-badge[data-tooltip]') : null;
 
-        if (isTouchLike && target) {
+        if (isTouchLike && badgeTarget) {
           ev.preventDefault();
           ev.stopPropagation();
-          if (activeTarget === target && !tip.classList.contains('hidden')) {
+          if (activeTarget === badgeTarget && !tip.classList.contains('hidden')) {
             hideTooltip();
           } else {
-            showTooltip(target);
+            showTooltip(badgeTarget);
           }
           return;
         }
@@ -2245,11 +2321,9 @@
       true
     );
 
+    hideActiveTooltip = hideTooltip;
     global.addEventListener('scroll', hideTooltip, { capture: true, passive: true });
     global.addEventListener('resize', hideTooltip);
-    document.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape') hideTooltip();
-    });
   }
 
   function init() {

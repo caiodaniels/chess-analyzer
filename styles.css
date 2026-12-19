@@ -380,14 +380,10 @@ code {
 }
 
 .loader-feedback.error {
-  background: transparent;
-  border: none;
   color: #fca5a5;
 }
 
 .loader-feedback.success {
-  background: transparent;
-  border: none;
   color: var(--muted);
 }
 
@@ -737,7 +733,6 @@ code {
   transition: width 0.2s ease;
 }
 
-.count-badge,
 .result-badge {
   font-size: 0.76rem;
   font-weight: 700;
@@ -1289,12 +1284,6 @@ code {
   flex-direction: column;
   gap: 8px;
   margin-bottom: 10px;
-}
-
-.chat-empty-state {
-  color: var(--muted);
-  font-size: 0.81rem;
-  line-height: 1.45;
 }
 
 .chat-msg {

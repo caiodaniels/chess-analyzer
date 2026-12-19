@@ -70,6 +70,20 @@
     };
   }
 
+  async function fetchWithTimeout(url, timeoutMs) {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller
+      ? setTimeout(function () {
+          controller.abort();
+        }, timeoutMs || 12000)
+      : null;
+    try {
+      return await fetch(url, controller ? { signal: controller.signal } : undefined);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   async function fetchRecentGames(username, limit) {
     const cleanName = (username || '').trim().toLowerCase();
     if (!cleanName) {
@@ -82,8 +96,11 @@
 
     let archivesResp;
     try {
-      archivesResp = await fetch(archivesUrl);
+      archivesResp = await fetchWithTimeout(archivesUrl, 12000);
     } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('Tempo esgotado ao conectar ao Chess.com. Tente novamente.');
+      }
       throw new Error('Não foi possível conectar ao Chess.com. Verifique sua internet.');
     }
 
@@ -113,7 +130,12 @@
       if (typeof monthUrl !== 'string' || monthUrl.indexOf('https://api.chess.com/') !== 0) {
         continue;
       }
-      const monthResp = await fetch(monthUrl);
+      let monthResp;
+      try {
+        monthResp = await fetchWithTimeout(monthUrl, 12000);
+      } catch (err) {
+        continue;
+      }
       if (!monthResp.ok) continue;
 
       const monthData = await monthResp.json();
